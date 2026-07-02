@@ -23,7 +23,7 @@ type Job struct {
 	Appliance    string    `json:"appliance"` // VSA/VIA/...
 	SourceISO    string    `json:"source_iso"`
 	OutputISO    string    `json:"output_iso"`
-	ConfigPath   string    `json:"config_path"` // path inside /data/configs/<id>.json
+	ConfigPath   string    `json:"-"` // internal path under /data/configs/.jobs — never expose in API
 	CreatedAt    time.Time `json:"created_at"`
 	StartedAt    time.Time `json:"started_at,omitempty"`
 	FinishedAt   time.Time `json:"finished_at,omitempty"`
@@ -50,6 +50,31 @@ func newJob(id, hostname, appliance, src, out, cfgPath string) *Job {
 		CreatedAt:  time.Now(),
 		lines:      make([]string, 0, 256),
 		done:       make(chan struct{}),
+	}
+}
+
+// newPersistedJob reconstructs a finished, inert Job from a PersistedJob
+// loaded out of the database. The done channel is already closed so Done()
+// and Subscribe() behave correctly. No goroutine is started.
+func newPersistedJob(p PersistedJob) *Job {
+	done := make(chan struct{})
+	close(done)
+	return &Job{
+		ID:           p.View.ID,
+		State:        p.View.State,
+		Hostname:     p.View.Hostname,
+		Appliance:    p.View.Appliance,
+		SourceISO:    p.View.SourceISO,
+		OutputISO:    p.View.OutputISO,
+		ConfigPath:   p.ConfigPath,
+		CreatedAt:    p.View.CreatedAt,
+		StartedAt:    p.View.StartedAt,
+		FinishedAt:   p.View.FinishedAt,
+		ExitCode:     p.View.ExitCode,
+		ErrorMessage: p.View.ErrorMessage,
+		lines:        make([]string, 0),
+		subs:         nil,
+		done:         done,
 	}
 }
 
@@ -171,7 +196,7 @@ type JobView struct {
 	Appliance    string    `json:"appliance"`
 	SourceISO    string    `json:"source_iso"`
 	OutputISO    string    `json:"output_iso"`
-	ConfigPath   string    `json:"config_path"`
+	ConfigPath   string    `json:"-"`
 	CreatedAt    time.Time `json:"created_at"`
 	StartedAt    time.Time `json:"started_at,omitempty"`
 	FinishedAt   time.Time `json:"finished_at,omitempty"`
