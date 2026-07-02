@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 //go:embed views/*.html
@@ -21,6 +22,21 @@ var staticFS embed.FS
 var baseFuncMap = template.FuncMap{
 	"add": func(a, b int) int { return a + b },
 	"sub": func(a, b int) int { return a - b },
+	// chipClass maps a job/deploy/node state token to the status-chip CSS class
+	// (see layout.html). The JS twin window.chipClass in app.js must stay in sync
+	// so SSE live updates pick the same colour. State tokens are NOT translated.
+	"chipClass": func(state any) string {
+		switch fmt.Sprintf("%v", state) {
+		case "done", "ready", "success":
+			return "ad-chip-done"
+		case "running", "installing", "uploading", "wiring", "booting", "creating":
+			return "ad-chip-running"
+		case "failed", "error":
+			return "ad-chip-failed"
+		default:
+			return "ad-chip-pending"
+		}
+	},
 	"deflt": func(def, v string) string {
 		if v == "" {
 			return def
@@ -50,6 +66,48 @@ var baseFuncMap = template.FuncMap{
 		}
 		return fmt.Sprintf("%.1f %cB", float64(n)/float64(div), "KMGTPE"[exp])
 	},
+	// fmtTime formats a time.Time as "2006-01-02 15:04:05"; returns "" for the zero value.
+	"fmtTime": func(t time.Time) string {
+		if t.IsZero() {
+			return ""
+		}
+		return t.Format("2006-01-02 15:04:05")
+	},
+	// short8 truncates an id-like string to its first 8 characters (dashboard/table display).
+	"short8": func(v any) string {
+		s := fmt.Sprintf("%v", v)
+		if len(s) > 8 {
+			return s[:8]
+		}
+		return s
+	},
+	// shortTime formats a time.Time as "01-02 15:04"; returns "—" for the zero value.
+	"shortTime": func(t time.Time) string {
+		if t.IsZero() {
+			return "—"
+		}
+		return t.Format("01-02 15:04")
+	},
+	// fmtDur formats the elapsed time between two instants (e.g. "5m30s"); returns "" if either is zero.
+	"fmtDur": func(from, to time.Time) string {
+		if from.IsZero() || to.IsZero() {
+			return ""
+		}
+		d := to.Sub(from).Round(time.Second)
+		if d < 0 {
+			d = 0
+		}
+		h := int(d.Hours())
+		m := int(d.Minutes()) % 60
+		s := int(d.Seconds()) % 60
+		if h > 0 {
+			return fmt.Sprintf("%dh%02dm%02ds", h, m, s)
+		}
+		if m > 0 {
+			return fmt.Sprintf("%dm%02ds", m, s)
+		}
+		return fmt.Sprintf("%ds", s)
+	},
 	// jsonStr JSON-encodes a string for safe inline use in Alpine x-data attributes.
 	"jsonStr": func(s string) template.JS {
 		b, _ := json.Marshal(s)
@@ -69,11 +127,13 @@ var baseFuncMap = template.FuncMap{
 
 // funcMapForLang returns baseFuncMap plus the translation helpers bound to a
 // specific language:
-//   - t   "key"  → translated plain text (HTML-escaped by the template).
-//   - tjs "key"  → translated text JSON-encoded as a JS string literal, safe
+//   - t   "key"     → translated plain text (HTML-escaped by the template).
+//   - tjs "key"     → translated text JSON-encoded as a JS string literal, safe
 //     inside Alpine x-data / @click attributes and <script> blocks.
+//   - helpTip "key" → the standard "?" help-bubble block (Alpine toggle) with
+//     the translated text. One definition for the ~40 tooltips in the forms.
 func funcMapForLang(lang string) template.FuncMap {
-	fm := make(template.FuncMap, len(baseFuncMap)+2)
+	fm := make(template.FuncMap, len(baseFuncMap)+3)
 	for k, v := range baseFuncMap {
 		fm[k] = v
 	}
@@ -81,6 +141,19 @@ func funcMapForLang(lang string) template.FuncMap {
 	fm["tjs"] = func(key string) template.JS {
 		b, _ := json.Marshal(translate(lang, key))
 		return template.JS(b) //nolint:gosec
+	}
+	fm["helpTip"] = func(key string) template.HTML {
+		txt := template.HTMLEscapeString(translate(lang, key))
+		// The bubble is position:fixed with coordinates read from the "?" button
+		// on open, so it escapes any overflow:hidden ancestor (e.g. .ad-card) that
+		// would otherwise clip it. z-index sits above cards/modals.
+		return template.HTML(`<span style="position:relative;display:inline-flex;margin-left:4px;vertical-align:middle;" x-data="{h:false,hx:0,hy:0}">` +
+			`<button type="button" @click="h=!h; if(h){const r=$el.getBoundingClientRect(); hx=r.left; hy=r.bottom+6;}" ` +
+			`style="width:18px;height:18px;border-radius:999px;background:#E6E9EB;color:var(--muted);font-size:11px;font-weight:700;line-height:1;border:none;cursor:pointer;">?</button>` +
+			`<span x-show="h" x-cloak @click.outside="h=false" @keydown.escape.window="h=false" ` +
+			`:style="'left:'+hx+'px;top:'+hy+'px'" ` +
+			`style="position:fixed;z-index:200;width:18rem;background:var(--ink);color:#fff;font-size:12px;line-height:1.5;border-radius:8px;padding:10px 12px;box-shadow:0 10px 28px rgba(0,0,0,.28);">` +
+			txt + `</span></span>`) //nolint:gosec — txt is HTML-escaped above; the rest is a fixed literal
 	}
 	return fm
 }

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,17 +19,10 @@ import (
 
 // --- Index --------------------------------------------------------------
 
-func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
-	// First-time visitors (no ui_mode cookie) and wizard-mode visitors are
-	// redirected to the wizard, unless they arrived via ?preset= or ?import=
-	// (which means they completed the wizard or want a specific preset).
-	if m := modeFromRequest(r); m != modeExpert &&
-		r.URL.Query().Get("preset") == "" &&
-		r.URL.Query().Get("import") == "" {
-		http.Redirect(w, r, "/wizard", http.StatusFound)
-		return
-	}
-
+// handleNewJob renders the expert build form at /new. The redesigned shell puts
+// the dashboard on "/", so the dense form lives on its own route (reachable via
+// the sidebar "New ISO job" item and /mode/expert).
+func (s *Server) handleNewJob(w http.ResponseWriter, r *http.Request) {
 	// Preload form with defaults; the user can switch presets via the
 	// dropdown without a full reload (HTMX swap).
 	presetName := r.URL.Query().Get("preset")
@@ -39,22 +33,21 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// ?import=jobID pre-fills the form from the job's stored config JSON.
+	// ?import=jobID pre-fills the form from the job's stored config JSON. We try
+	// the output snapshot first (output/<id>/job-config.json) and fall back to
+	// the job's own persisted config — the snapshot only exists after a job
+	// finishes and may have been deleted from the media page, which used to make
+	// import silently load defaults.
 	if importID := r.URL.Query().Get("import"); importID != "" {
 		importID = filepath.Base(importID) // prevent path traversal via the query param
-		cfgPath := filepath.Join(s.deps.DataDir, "output", importID, "job-config.json")
-		if raw, err := os.ReadFile(cfgPath); err == nil {
-			var imported config.Config
-			if json.Unmarshal(raw, &imported) == nil {
-				cfg = imported
-			}
+		if imported, ok := s.importJobConfig(importID); ok {
+			cfg = imported
 		}
 	}
 
 	presets, _ := s.deps.Store.List()
 
 	data := map[string]any{
-		"Version":         s.deps.Version,
 		"Config":          cfg,
 		"Presets":         presets,
 		"PresetName":      presetName,
@@ -66,6 +59,28 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		"Jobs":            s.deps.JobManager.List(),
 	}
 	s.render(w, r, "views/form.html", data)
+}
+
+// importJobConfig loads a job's config for the "Import into new job" feature.
+// It prefers the output snapshot (output/<id>/job-config.json) and falls back
+// to the in-memory job's persisted config file, so import keeps working even
+// when the output folder was deleted.
+func (s *Server) importJobConfig(id string) (config.Config, bool) {
+	paths := []string{filepath.Join(s.deps.DataDir, "output", id, jobConfigName)}
+	if j, ok := s.deps.JobManager.Get(id); ok && j.ConfigPath != "" {
+		paths = append(paths, j.ConfigPath)
+	}
+	for _, p := range paths {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		var c config.Config
+		if json.Unmarshal(raw, &c) == nil {
+			return c, true
+		}
+	}
+	return config.Config{}, false
 }
 
 // --- Jobs ---------------------------------------------------------------
@@ -83,7 +98,6 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 	if errs := config.Validate(cfg); len(errs) > 0 {
 		// Re-render the form with errors.
 		data := map[string]any{
-			"Version":         s.deps.Version,
 			"Config":          cfg,
 			"Presets":         presetListOrEmpty(s.deps.Store),
 			"ApplianceTypes":  config.ApplianceTypes,
@@ -113,8 +127,16 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.render(w, r, "views/jobs.html", map[string]any{
-		"Version": s.deps.Version,
-		"Jobs":    s.deps.JobManager.List(),
+		"Jobs": s.deps.JobManager.List(),
+		// views/jobs.html has an unguarded {{len .Deployments}} in its card header
+		// (outside the {{if .Deployments}} table gate). An entirely absent map key
+		// makes Go's html/template evaluate {{len .Deployments}} as a template
+		// execution error (not a panic, but it aborts rendering mid-page), whereas a
+		// present-but-empty slice makes {{len}} return 0 safely and leaves
+		// {{if}}/{{range}} on it false/empty as intended. Supply an empty slice
+		// instead of omitting the key so the desktop build (no deploy manager)
+		// renders /jobs cleanly until the view itself drops the deploy section.
+		"Deployments": []any{},
 	})
 }
 
@@ -133,9 +155,8 @@ func (s *Server) handleJobDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.render(w, r, "views/job.html", map[string]any{
-		"Version": s.deps.Version,
-		"Job":     j.View(),
-		"Lines":   j.Snapshot(),
+		"Job":   j.View(),
+		"Lines": j.Snapshot(),
 	})
 }
 
@@ -273,145 +294,137 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		overrideVer = extractPS1Version(overridePS1)
 	}
 
+	settings := config.LoadSettings(s.deps.SettingsPath)
+
 	s.render(w, r, "views/admin.html", map[string]any{
-		"Version":            s.deps.Version,
 		"BakedPS1Version":    bakedVer,
 		"OverridePS1Version": overrideVer,
 		"OverrideModTime":    overrideMod,
 		"OverrideActive":     overrideActive,
+		"MaxHistory":         settings.MaxHistory,
 	})
+}
+
+// handleAdminSettings saves the max_history setting and applies it live to both
+// managers.
+func (s *Server) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	current := config.LoadSettings(s.deps.SettingsPath)
+	n := current.MaxHistory
+
+	if raw := r.FormValue("max_history"); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil {
+			if parsed < 1 {
+				parsed = 1
+			} else if parsed > 1000 {
+				parsed = 1000
+			}
+			n = parsed
+		}
+	}
+
+	updated := config.Settings{MaxHistory: n}
+	if err := config.SaveSettings(s.deps.SettingsPath, updated); err != nil {
+		http.Error(w, "save settings: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	s.deps.JobManager.SetKeepCompleted(n)
+
+	http.Redirect(w, r, "/admin", http.StatusSeeOther)
 }
 
 // handleAdminUpdatePS1 downloads the latest autodeploy.ps1 from GitHub and
 // saves it to /data/autodeploy/autodeploy.ps1 (used by the runner as override).
 func (s *Server) handleAdminUpdatePS1(w http.ResponseWriter, r *http.Request) {
+	lang := langFromRequest(r)
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Get(autodeployRawURL)
 	if err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadGateway)
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "téléchargement échoué : " + err.Error()})
+		writeJSONError(w, http.StatusBadGateway, translate(lang, "admin.err_download")+err.Error())
 		return
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadGateway)
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "GitHub a répondu : " + resp.Status})
+		writeJSONError(w, http.StatusBadGateway, translate(lang, "admin.err_github")+resp.Status)
 		return
 	}
 
 	dir := filepath.Join(s.deps.DataDir, "autodeploy")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusInternalServerError)
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "mkdir : " + err.Error()})
+		writeJSONError(w, http.StatusInternalServerError, translate(lang, "admin.err_mkdir")+err.Error())
 		return
 	}
 	dst := filepath.Join(dir, "autodeploy.ps1")
 	f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusInternalServerError)
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "création fichier : " + err.Error()})
+		writeJSONError(w, http.StatusInternalServerError, translate(lang, "admin.err_create")+err.Error())
 		return
 	}
 	defer f.Close()
 	n, err := io.Copy(f, resp.Body)
 	if err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusInternalServerError)
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "écriture : " + err.Error()})
+		writeJSONError(w, http.StatusInternalServerError, translate(lang, "admin.err_write")+err.Error())
 		return
 	}
 	_ = f.Close() // flush before reading version
 
-	ver := extractPS1Version(dst)
-	now := time.Now().Format("2006-01-02 15:04:05")
-
-	label := "autodeploy.ps1"
-	if ver != "" {
-		label = "autodeploy.ps1 v" + ver
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"ok":         true,
-		"bytes":      n,
-		"version":    ver,
-		"updated_at": now,
-		"message":    fmt.Sprintf("%s téléchargé (%.1f KB)", label, float64(n)/1024),
-	})
+	writePS1Result(w, lang, dst, n, "admin.msg_downloaded")
 }
 
 // handleAdminUploadPS1 accepts a user-supplied autodeploy.ps1 (e.g. from a fork)
 // and saves it as the runtime override at /data/autodeploy/autodeploy.ps1.
 // The destination filename is fixed, so the uploaded filename can't traverse.
 func (s *Server) handleAdminUploadPS1(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
+	lang := langFromRequest(r)
 	r.Body = http.MaxBytesReader(w, r.Body, 5<<20) // 5 MB — scripts are tiny
 	if err := r.ParseMultipartForm(5 << 20); err != nil {
-		w.WriteHeader(http.StatusBadRequest)
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "multipart invalide : " + err.Error()})
+		writeJSONError(w, http.StatusBadRequest, translate(lang, "admin.err_multipart")+err.Error())
 		return
 	}
 	f, hdr, err := r.FormFile("file")
 	if err != nil {
-		w.WriteHeader(http.StatusBadRequest)
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "aucun fichier : " + err.Error()})
+		writeJSONError(w, http.StatusBadRequest, translate(lang, "admin.err_no_file")+err.Error())
 		return
 	}
 	defer f.Close()
 
 	if !strings.EqualFold(filepath.Ext(filepath.Base(hdr.Filename)), ".ps1") {
-		w.WriteHeader(http.StatusBadRequest)
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "seuls les fichiers .ps1 sont acceptés"})
+		writeJSONError(w, http.StatusBadRequest, translate(lang, "admin.err_ps1_only"))
 		return
 	}
 
 	dir := filepath.Join(s.deps.DataDir, "autodeploy")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "mkdir : " + err.Error()})
+		writeJSONError(w, http.StatusInternalServerError, translate(lang, "admin.err_mkdir")+err.Error())
 		return
 	}
 	dst := filepath.Join(dir, "autodeploy.ps1")
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "création fichier : " + err.Error()})
+		writeJSONError(w, http.StatusInternalServerError, translate(lang, "admin.err_create")+err.Error())
 		return
 	}
 	n, err := io.Copy(out, f)
 	if err != nil {
 		_ = out.Close()
-		w.WriteHeader(http.StatusInternalServerError)
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "écriture : " + err.Error()})
+		writeJSONError(w, http.StatusInternalServerError, translate(lang, "admin.err_write")+err.Error())
 		return
 	}
 	_ = out.Close() // flush before reading version
 
-	ver := extractPS1Version(dst)
-	now := time.Now().Format("2006-01-02 15:04:05")
-	label := "autodeploy.ps1"
-	if ver != "" {
-		label = "autodeploy.ps1 v" + ver
-	}
-
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"ok":         true,
-		"bytes":      n,
-		"version":    ver,
-		"updated_at": now,
-		"message":    fmt.Sprintf("%s importé (%.1f KB)", label, float64(n)/1024),
-	})
+	writePS1Result(w, lang, dst, n, "admin.msg_imported")
 }
 
 // handleAdminResetPS1 deletes the runtime override so the baked-in script is used again.
 func (s *Server) handleAdminResetPS1(w http.ResponseWriter, r *http.Request) {
 	dst := filepath.Join(s.deps.DataDir, "autodeploy", "autodeploy.ps1")
 	if err := os.Remove(dst); err != nil && !errors.Is(err, os.ErrNotExist) {
-		http.Error(w, "suppression échouée : "+err.Error(), http.StatusInternalServerError)
+		http.Error(w, translate(langFromRequest(r), "admin.err_delete")+err.Error(), http.StatusInternalServerError)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -467,8 +480,7 @@ func listDirInfo(dir string, exts []string) []MediaFile {
 
 func (s *Server) handleMediaWorkspace(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "views/media_workspace.html", map[string]any{
-		"Version": s.deps.Version,
-		"Files":   listDirInfo(filepath.Join(s.deps.DataDir, "iso"), nil), // all extensions
+		"Files": listDirInfo(filepath.Join(s.deps.DataDir, "iso"), nil), // all extensions
 	})
 }
 
@@ -497,27 +509,49 @@ type OutputJobInfo struct {
 	TotalSize    int64
 }
 
-// friendlyJobName builds a human-readable label for a job output folder.
-// It reads job-config.json inside jobDir; if Hostname is non-empty it returns
-// "ApplianceType-Hostname[-OutputISO]", otherwise the first 8 chars of jobID
-// followed by "…".
+// friendlyJobName builds a compact, human-readable label for a job output
+// folder: "Hostname · Type · Net · MM-DD HH:MM" — the hostname segment is
+// dropped when it merely repeats the appliance type (a common case), the
+// network is DHCP or the static IP, and the build date (the folder's mtime)
+// disambiguates repeated hostnames. Falls back to the short job id when the
+// config can't be read. The raw OutputISO filename is deliberately NOT included
+// (it was the main source of the old, redundant labels); the deploy summary
+// card shows the ISO separately.
 func friendlyJobName(jobDir, jobID string) string {
-	cfgPath := filepath.Join(jobDir, jobConfigName)
-	if raw, err := os.ReadFile(cfgPath); err == nil {
-		var meta struct {
-			ApplianceType string `json:"ApplianceType"`
-			Hostname      string `json:"Hostname"`
-			OutputISO     string `json:"OutputISO"`
-		}
-		if json.Unmarshal(raw, &meta) == nil && meta.Hostname != "" {
-			name := meta.ApplianceType + "-" + meta.Hostname
-			if meta.OutputISO != "" {
-				name += "-" + meta.OutputISO
-			}
-			return name
-		}
+	short := jobID[:min(8, len(jobID))] + "…"
+	raw, err := os.ReadFile(filepath.Join(jobDir, jobConfigName))
+	if err != nil {
+		return short
 	}
-	return jobID[:min(8, len(jobID))] + "…"
+	var meta struct {
+		ApplianceType string `json:"ApplianceType"`
+		Hostname      string `json:"Hostname"`
+		UseDHCP       bool   `json:"UseDHCP"`
+		StaticIP      string `json:"StaticIP"`
+	}
+	if json.Unmarshal(raw, &meta) != nil {
+		return short
+	}
+
+	var parts []string
+	if meta.Hostname != "" && !strings.EqualFold(meta.Hostname, meta.ApplianceType) {
+		parts = append(parts, meta.Hostname)
+	}
+	if meta.ApplianceType != "" {
+		parts = append(parts, meta.ApplianceType)
+	}
+	if meta.UseDHCP {
+		parts = append(parts, "DHCP")
+	} else if meta.StaticIP != "" {
+		parts = append(parts, meta.StaticIP)
+	}
+	if fi, err := os.Stat(jobDir); err == nil && !fi.ModTime().IsZero() {
+		parts = append(parts, fi.ModTime().Format("01-02 15:04"))
+	}
+	if len(parts) == 0 {
+		return short
+	}
+	return strings.Join(parts, " · ")
 }
 
 func (s *Server) handleMediaOutput(w http.ResponseWriter, r *http.Request) {
@@ -557,8 +591,7 @@ func (s *Server) handleMediaOutput(w http.ResponseWriter, r *http.Request) {
 	// Sort newest first.
 	sort.Slice(jobs, func(i, j int) bool { return jobs[i].ModTime.After(jobs[j].ModTime) })
 	s.render(w, r, "views/media_output.html", map[string]any{
-		"Version": s.deps.Version,
-		"Jobs":    jobs,
+		"Jobs": jobs,
 	})
 }
 
@@ -605,7 +638,6 @@ func (s *Server) handleMediaOutputJob(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.render(w, r, "views/media_output_job.html", map[string]any{
-		"Version":      s.deps.Version,
 		"JobID":        jobID,
 		"FriendlyName": friendlyJobName(dir, jobID),
 		"Files":        files,
@@ -615,12 +647,24 @@ func (s *Server) handleMediaOutputJob(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleOutputJobContent(w http.ResponseWriter, r *http.Request) {
 	jobID := filepath.Base(r.PathValue("jobid"))
 	name := filepath.Base(r.PathValue("name"))
+	// The config snapshot holds plaintext credentials; it is hidden from the
+	// output listing and must not be retrievable by direct URL either.
+	if name == jobConfigName {
+		http.NotFound(w, r)
+		return
+	}
 	serveTextContent(w, filepath.Join(s.deps.DataDir, "output", jobID, name))
 }
 
 func (s *Server) handleOutputJobDownload(w http.ResponseWriter, r *http.Request) {
 	jobID := filepath.Base(r.PathValue("jobid"))
 	name := filepath.Base(r.PathValue("name"))
+	// The config snapshot holds plaintext credentials; hidden from the listing
+	// and not downloadable by direct URL.
+	if name == jobConfigName {
+		http.NotFound(w, r)
+		return
+	}
 	serveFileDownload(w, r, filepath.Join(s.deps.DataDir, "output", jobID, name), name)
 }
 
@@ -657,8 +701,7 @@ func serveFileDownload(w http.ResponseWriter, r *http.Request, path, name string
 
 func (s *Server) handleMediaLicense(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "views/media_license.html", map[string]any{
-		"Version": s.deps.Version,
-		"Files":   listDirInfo(filepath.Join(s.deps.DataDir, "license"), []string{".lic"}),
+		"Files": listDirInfo(filepath.Join(s.deps.DataDir, "license"), []string{".lic"}),
 	})
 }
 
@@ -851,6 +894,32 @@ func writeJSON(w http.ResponseWriter, v any) {
 	_ = enc.Encode(v)
 }
 
+// writeJSONError sends `{"ok":false,"error":msg}` with the given status.
+func writeJSONError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": msg})
+}
+
+// writePS1Result reports a successful autodeploy.ps1 download/import: size,
+// extracted version, timestamp and a translated message. verbKey is the i18n
+// key of the past participle ("admin.msg_downloaded" / "admin.msg_imported").
+func writePS1Result(w http.ResponseWriter, lang, dst string, n int64, verbKey string) {
+	ver := extractPS1Version(dst)
+	label := "autodeploy.ps1"
+	if ver != "" {
+		label = "autodeploy.ps1 v" + ver
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"ok":         true,
+		"bytes":      n,
+		"version":    ver,
+		"updated_at": time.Now().Format("2006-01-02 15:04:05"),
+		"message":    fmt.Sprintf("%s %s (%.1f KB)", label, translate(lang, verbKey), float64(n)/1024),
+	})
+}
+
 func listDir(dir string, exts []string) []string {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -879,41 +948,6 @@ func listDir(dir string, exts []string) []string {
 	return out
 }
 
-// --- Desktop-only endpoints -----------------------------------------------
-
-// handlePickISO opens the native Windows file-open dialog (via sqweek/dialog)
-// and returns the selected absolute path as JSON.
-// Falls back gracefully on non-Windows or if the dialog is cancelled.
-func (s *Server) handlePickISO(w http.ResponseWriter, r *http.Request) {
-	path, err := pickISODialog()
-	if err != nil {
-		// User cancelled or dialog not available — return empty path, not an error.
-		writeJSON(w, map[string]string{"path": ""})
-		return
-	}
-	writeJSON(w, map[string]string{"path": path})
-}
-
-// handleOpenOutput launches explorer.exe on the job's output folder so the
-// user can view generated files in Windows Explorer.
-func (s *Server) handleOpenOutput(w http.ResponseWriter, r *http.Request) {
-	jobID := filepath.Base(r.PathValue("job"))
-	dir := filepath.Join(s.deps.DataDir, "output", jobID)
-	if err := openExplorer(dir); err != nil {
-		http.Error(w, "open: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// handleQuit triggers a graceful application shutdown via the registered QuitFunc.
-func (s *Server) handleQuit(w http.ResponseWriter, r *http.Request) {
-	w.WriteHeader(http.StatusNoContent)
-	if s.deps.QuitFunc != nil {
-		go s.deps.QuitFunc()
-	}
-}
-
 func presetListOrEmpty(s *config.Store) []config.PresetInfo {
 	items, _ := s.List()
 	if items == nil {
@@ -932,12 +966,16 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, dat
 		m["Commit"] = s.deps.Commit
 		m["BuildDate"] = s.deps.BuildDate
 		m["Lang"] = lang
+		m["AuthEnabled"] = s.auth != nil && s.auth.enabled
+		m["Desktop"] = true
 		m["Path"] = r.URL.Path
 		m["PathRoot"] = "/" + strings.SplitN(strings.TrimPrefix(r.URL.Path, "/"), "/", 2)[0]
 		p := r.URL.Path
 		var ns string
 		switch {
 		case p == "/" || p == "":
+			ns = "dashboard"
+		case p == "/new":
 			ns = "newjob"
 		case p == "/wizard":
 			ns = "wizard"
@@ -993,4 +1031,39 @@ func (s *Server) handleSetLang(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	http.Redirect(w, r, dest, http.StatusSeeOther)
+}
+
+// --- Desktop-only endpoints -----------------------------------------------
+
+// handlePickISO opens the native Windows file-open dialog (via sqweek/dialog)
+// and returns the selected absolute path as JSON.
+// Falls back gracefully on non-Windows or if the dialog is cancelled.
+func (s *Server) handlePickISO(w http.ResponseWriter, r *http.Request) {
+	path, err := pickISODialog()
+	if err != nil {
+		// User cancelled or dialog not available — return empty path, not an error.
+		writeJSON(w, map[string]string{"path": ""})
+		return
+	}
+	writeJSON(w, map[string]string{"path": path})
+}
+
+// handleOpenOutput launches explorer.exe on the job's output folder so the
+// user can view generated files in Windows Explorer.
+func (s *Server) handleOpenOutput(w http.ResponseWriter, r *http.Request) {
+	jobID := filepath.Base(r.PathValue("job"))
+	dir := filepath.Join(s.deps.DataDir, "output", jobID)
+	if err := openExplorer(dir); err != nil {
+		http.Error(w, "open: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleQuit triggers a graceful application shutdown via the registered QuitFunc.
+func (s *Server) handleQuit(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNoContent)
+	if s.deps.QuitFunc != nil {
+		go s.deps.QuitFunc()
+	}
 }

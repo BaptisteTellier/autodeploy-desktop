@@ -82,6 +82,12 @@ func main() {
 		log.Fatalf("data layout: %v", err)
 	}
 
+	// Load user-configurable settings (max history, etc.). LoadSettings never
+	// errors — a missing or unparsable settings.json simply yields compiled-in
+	// defaults, which is required for a clean first run.
+	settingsPath := filepath.Join(dataDir, "settings.json")
+	settings := config.LoadSettings(settingsPath)
+
 	// Redirect logs to a file under data/ so the GUI build (-H windowsgui, no
 	// console) does not lose them. Earlier lines went to stderr (discarded when
 	// detached from a console — harmless).
@@ -98,6 +104,22 @@ func main() {
 	// --- 4. Job manager + store ----------------------------------------------
 	store := config.NewStore(filepath.Join(dataDir, "configs"))
 
+	// Open the SQLite job history store. On failure, log a warning and keep
+	// jobStore nil — Manager treats a nil Store as "persistence disabled"
+	// (in-memory only), which is preferable to refusing to start.
+	jobStore, err := job.OpenStore(filepath.Join(dataDir, "jobs.db"))
+	if err != nil {
+		log.Printf("warning: job store: %v (continuing without job persistence)", err)
+		jobStore = nil
+	} else {
+		defer jobStore.Close()
+	}
+
+	keepCompleted := 50
+	if settings.MaxHistory > 0 {
+		keepCompleted = settings.MaxHistory
+	}
+
 	mgr := job.NewManager(job.Options{
 		DataDir:       dataDir,
 		AutodeployDir: autodeployDir,
@@ -105,7 +127,8 @@ func main() {
 		PSExe:         psExe,
 		ExtraPath:     augmentedPath,
 		MaxConcurrent: concurrency,
-		KeepCompleted: 50,
+		KeepCompleted: keepCompleted,
+		Store:         jobStore,
 	})
 
 	// --- 5. HTTP server on ephemeral port ------------------------------------
@@ -128,6 +151,14 @@ func main() {
 		AutodeployDir: autodeployDir,
 		Store:         store,
 		JobManager:    mgr,
+
+		SettingsPath: settingsPath,
+		// Desktop is a local, single-user app (HTTP server bound to
+		// 127.0.0.1 only) — auth defaults OFF unless explicitly enabled.
+		AuthDisabled:      envBool("AUTH_DISABLED", true),
+		AdminPasswordHash: os.Getenv("ADMIN_PASSWORD_HASH"),
+		AdminPassword:     os.Getenv("ADMIN_PASSWORD"),
+
 		QuitFunc: func() {
 			// In WebView2 mode the main goroutine is blocked in wv.Run(); closing
 			// the quit channel is not enough, we must Terminate the event loop on
@@ -318,4 +349,21 @@ func envInt(k string, def int) int {
 		return def
 	}
 	return n
+}
+
+// envBool parses a boolean env var ("1/true/yes/on" → true, case-insensitive)
+// with a default for an empty/unrecognized value.
+func envBool(k string, def bool) bool {
+	v := strings.TrimSpace(os.Getenv(k))
+	if v == "" {
+		return def
+	}
+	switch strings.ToLower(v) {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return def
+	}
 }

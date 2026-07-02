@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,19 +21,22 @@ type Options struct {
 	DataDir       string // /data
 	AutodeployDir string // /opt/autodeploy
 	PSScript      string // autodeploy.ps1
-	// PSExe is the absolute path to the pwsh binary to invoke.
-	// Defaults to "pwsh" (system PATH) when empty.
+	// PSExe is the absolute path to the bundled pwsh binary. When empty, the
+	// runner falls back to "pwsh" resolved from PATH.
 	PSExe string
-	// ExtraPath is prepended to PATH for every child process so bundled
-	// tools (xorriso, rsync, wsl shim) are found without a system install.
+	// ExtraPath is the augmented PATH prepended for child processes so
+	// bundled tools (pwsh, xorriso, etc.) are found before anything on the
+	// system PATH.
 	ExtraPath     string
 	MaxConcurrent int
 	KeepCompleted int
+	Store         *Store // optional; nil disables persistence
 }
 
 // Manager owns the in-memory job registry and the worker pool.
 type Manager struct {
-	opts Options
+	opts  Options
+	store *Store // nil when persistence is disabled
 
 	mu   sync.RWMutex
 	jobs map[string]*Job
@@ -48,11 +53,53 @@ func NewManager(opts Options) *Manager {
 	if opts.KeepCompleted <= 0 {
 		opts.KeepCompleted = 50
 	}
-	return &Manager{
+	m := &Manager{
 		opts:   opts,
+		store:  opts.Store,
 		jobs:   make(map[string]*Job),
 		sem:    make(chan struct{}, opts.MaxConcurrent),
 		stopCh: make(chan struct{}),
+	}
+	if m.store != nil {
+		m.loadFromStore()
+	}
+	return m
+}
+
+// loadFromStore hydrates the in-memory job registry from persisted records.
+// Running or pending states from a previous crash are normalised to failed.
+func (m *Manager) loadFromStore() {
+	records, err := m.store.LoadJobs()
+	if err != nil {
+		log.Printf("job store: load failed: %v", err)
+		return
+	}
+	for _, p := range records {
+		st := p.View.State
+		if st == StateRunning || st == StatePending {
+			// Worker is gone — mark as failed and re-persist the normalised record.
+			p.View.State = StateFailed
+			if p.View.FinishedAt.IsZero() {
+				p.View.FinishedAt = time.Now()
+			}
+			p.View.ErrorMessage = "interrupted by restart"
+			if serr := m.store.SaveJob(p.View, p.ConfigPath); serr != nil {
+				log.Printf("job store: normalise %s: %v", p.View.ID, serr)
+			}
+		}
+		m.jobs[p.View.ID] = newPersistedJob(p)
+	}
+	log.Printf("job store: loaded %d job(s)", len(records))
+}
+
+// persist saves the current snapshot of j to the store, logging on error.
+// It is a no-op when the store is nil.
+func (m *Manager) persist(j *Job) {
+	if m.store == nil {
+		return
+	}
+	if err := m.store.SaveJob(j.View(), j.ConfigPath); err != nil {
+		log.Printf("job store: save %s: %v", j.ID, err)
 	}
 }
 
@@ -68,36 +115,46 @@ func (m *Manager) Submit(c config.Config) (*Job, error) {
 	}
 	cfgPath := filepath.Join(jobsConfigDir, id+".json")
 
-	// Compute bare output ISO name (no directory component).
-	// The PS1 always writes OutputISO into its cwd (stageDir), so we must
-	// store only a bare filename here — not an absolute path. The runner sets
-	// cwd=stageDir and collectOutputs scans stageDir, so the file lands in the
-	// right place automatically.
-	outBase := filepath.Base(c.OutputISO)
-	if outBase == "" || outBase == "." {
-		// Derive <name>_customized<ext> from the bare source filename.
-		base := filepath.Base(c.SourceISO)
-		ext := filepath.Ext(base)
-		outBase = base[:len(base)-len(ext)] + "_customized" + ext
+	// Compute output ISO name. When the user leaves it blank, derive a clean
+	// "<hostname>-<type>.iso" (deduped when the hostname already is the appliance
+	// type), falling back to "<source>_customized.iso" if neither is set.
+	out := c.OutputISO
+	if out == "" {
+		ext := filepath.Ext(c.SourceISO)
+		if ext == "" {
+			ext = ".iso"
+		}
+		name := strings.TrimSpace(c.Hostname)
+		switch {
+		case name != "" && c.ApplianceType != "" && !strings.EqualFold(name, c.ApplianceType):
+			name += "-" + c.ApplianceType
+		case name == "":
+			name = c.ApplianceType
+		}
+		if name == "" {
+			base := filepath.Base(c.SourceISO)
+			name = base[:len(base)-len(filepath.Ext(base))] + "_customized"
+		}
+		out = name + ext
 	}
 
-	// Build the PS1-consumed config override.
-	// SourceISO must be an absolute path so the PS1 can locate the file
-	// regardless of where cwd is. OutputISO must be a bare filename so the PS1
-	// writes the result into cwd (stageDir), where collectOutputs picks it up.
+	// Resolve SourceISO/OutputISO to the paths/names the PS1 (and Runner)
+	// expect, then write the config the PS1 will consume.
 	override := c
-
-	// Resolve SourceISO to an absolute path.
+	// SourceISO must be absolute: the runner's staging dir is the PS1's cwd,
+	// so a relative path would be resolved against the wrong directory. When
+	// the caller already supplied an absolute path (e.g. from the native
+	// file picker), keep it as-is; otherwise resolve it under DATA_DIR/iso.
 	if filepath.IsAbs(c.SourceISO) {
-		// Desktop picker already returned an absolute path — use as-is.
 		override.SourceISO = c.SourceISO
 	} else {
-		// Legacy bare-filename (file lives in DataDir/iso/).
 		override.SourceISO = filepath.Join(m.opts.DataDir, "iso", filepath.Base(c.SourceISO))
 	}
-
-	// Store only the bare output filename; no directory component.
-	override.OutputISO = outBase
+	// OutputISO must be a bare filename: the PS1 writes it into its cwd
+	// (the runner's per-job staging dir), which then gets collected into
+	// DATA_DIR/output/<jobID>/. Base() guards against a directory ever
+	// leaking in, whether from the default-naming above or user input.
+	override.OutputISO = filepath.Base(out)
 
 	b, err := json.MarshalIndent(override, "", "  ")
 	if err != nil {
@@ -107,17 +164,32 @@ func (m *Manager) Submit(c config.Config) (*Job, error) {
 		return nil, err
 	}
 
-	j := newJob(id, c.Hostname, c.ApplianceType, c.SourceISO, outBase, cfgPath)
+	j := newJob(id, c.Hostname, c.ApplianceType, override.SourceISO, out, cfgPath)
 
 	m.mu.Lock()
 	m.jobs[id] = j
 	m.pruneLocked()
 	m.mu.Unlock()
 
+	// Persist the new job record immediately (state=pending).
+	m.persist(j)
+
 	m.wg.Add(1)
 	go m.runWorker(j)
 
 	return j, nil
+}
+
+// SetKeepCompleted updates the cap on finished jobs kept in the registry and
+// immediately prunes any excess. n <= 0 is silently ignored (keeps current cap).
+func (m *Manager) SetKeepCompleted(n int) {
+	if n <= 0 {
+		return
+	}
+	m.mu.Lock()
+	m.opts.KeepCompleted = n
+	m.pruneLocked()
+	m.mu.Unlock()
 }
 
 // pruneLocked drops oldest finished jobs above KeepCompleted.
@@ -141,8 +213,14 @@ func (m *Manager) pruneLocked() {
 	sort.Slice(finished, func(i, k int) bool { return finished[i].finishedAt.Before(finished[k].finishedAt) })
 	drop := len(finished) - m.opts.KeepCompleted
 	for i := 0; i < drop; i++ {
-		delete(m.jobs, finished[i].job.ID)
-		_ = os.Remove(finished[i].job.ConfigPath)
+		pruned := finished[i].job
+		delete(m.jobs, pruned.ID)
+		_ = os.Remove(pruned.ConfigPath)
+		if m.store != nil {
+			if err := m.store.DeleteJob(pruned.ID); err != nil {
+				log.Printf("job store: prune delete %s: %v", pruned.ID, err)
+			}
+		}
 	}
 }
 
@@ -160,6 +238,7 @@ func (m *Manager) runWorker(j *Job) {
 	defer func() { <-m.sem }()
 
 	j.markRunning()
+	m.persist(j) // state=running
 
 	r := Runner{
 		AutodeployDir:  m.opts.AutodeployDir,
@@ -194,6 +273,7 @@ func (m *Manager) runWorker(j *Job) {
 		finalState = StateDone
 	}
 	j.markResult(finalState, exit, errMsg)
+	m.persist(j) // state=done/failed
 
 	// Snapshot the job config JSON into the output folder so it can be
 	// reimported from the "Import config into new job" button and used to
@@ -245,6 +325,11 @@ func (m *Manager) Delete(id string) error {
 	}
 	delete(m.jobs, id)
 	_ = os.Remove(j.ConfigPath)
+	if m.store != nil {
+		if err := m.store.DeleteJob(id); err != nil {
+			log.Printf("job store: delete %s: %v", id, err)
+		}
+	}
 	return nil
 }
 
