@@ -3,6 +3,7 @@
 > Portable Windows desktop application for customising Veeam Software Appliance ISOs — no Docker, no WSL, no installation required.
 
 [![CI](https://github.com/BaptisteTellier/autodeploy-desktop/actions/workflows/ci.yml/badge.svg)](https://github.com/BaptisteTellier/autodeploy-desktop/actions/workflows/ci.yml)
+[![Veeam](https://img.shields.io/badge/Veeam-v13.1-00B336.svg)](https://www.veeam.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 ---
@@ -19,6 +20,13 @@ Everything needed to run is included in the zip:
 - **bin/wsl.exe** — Go shim that intercepts `wsl xorriso …` calls from the PS1 and forwards them to the bundled runtime.
 - **autodeploy/autodeploy.ps1** — pinned copy of the PowerShell script baked into the bundle.
 - **data/** — created on first launch: `iso/`, `output/`, `license/`, `conf/`, `configs/`, `work/`.
+
+---
+
+## Preview
+
+<img width="947" height="614" alt="image" src="https://github.com/user-attachments/assets/50986659-4af4-4285-8901-8daee4ffd86f" />
+
 
 ---
 
