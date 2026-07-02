@@ -979,8 +979,6 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, dat
 			ns = "newjob"
 		case p == "/wizard":
 			ns = "wizard"
-		case strings.HasPrefix(p, "/deploy"):
-			ns = "deploy"
 		case strings.HasPrefix(p, "/media/workspace"):
 			ns = "workspace"
 		case strings.HasPrefix(p, "/media/output"):
@@ -991,8 +989,6 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, dat
 			ns = "jobs"
 		case strings.HasPrefix(p, "/admin"):
 			ns = "admin"
-		case strings.HasPrefix(p, "/craft-api"):
-			ns = "craftapi"
 		}
 		m["NavSection"] = ns
 	}

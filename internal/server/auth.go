@@ -175,13 +175,11 @@ func authPublic(p string) bool {
 	case "/login", "/logout", "/setup", "/healthz":
 		return true
 	}
-	// /static/* (assets), /lang/* (language switch, so the login page's EN/FR
-	// toggle works before sign-in), and /ks/* (kickstart .cfg fetched by a
-	// netbooting appliance that cannot authenticate — see handleKickstart) need
-	// no session.
+	// /static/* (assets) and /lang/* (language switch, so the login page's EN/FR
+	// toggle works before sign-in) need no session. (The network kickstart /ks/*
+	// capability route is not registered on desktop — strict 127.0.0.1 bind.)
 	return strings.HasPrefix(p, "/static/") ||
-		strings.HasPrefix(p, "/lang/") ||
-		strings.HasPrefix(p, "/ks/")
+		strings.HasPrefix(p, "/lang/")
 }
 
 // requireAuth gates every non-public route behind a valid session (when auth is
