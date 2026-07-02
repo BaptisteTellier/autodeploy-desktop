@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 """
-check-i18n.py — Verify EN/FR translation key parity in internal/server/i18n.go
+check-i18n.py — Verify EN/FR translation key parity across all i18n*.go files.
 
-Exits 0 if both language maps have identical key sets.
-Exits 1 (with details) if any key is missing from either language.
+Keys live in three places, all under internal/server/:
+  * i18n.go          — the base map:  "en": { ... }  /  "fr": { ... }
+  * i18n_reskin.go   — design-system keys:  var reskinEN = map[string]string{ ... }
+  * i18n_desktop.go  — desktop-only keys:   var desktopEN = map[string]string{ ... }
 
-This mirrors the i18n rigour from autodeploy-web.  Run in CI and locally:
+Each language's effective key set is the UNION across all files (the reskin/
+desktop maps are merged into the base maps at init()). This checker unions them
+the same way and fails if EN and FR diverge.
+
+Exits 0 on parity, 1 (with details) otherwise. Run in CI and locally:
     python3 scripts/check-i18n.py
 """
 
@@ -13,68 +19,66 @@ import re
 import sys
 from pathlib import Path
 
+KEY_RE = re.compile(r'^\s*"([^"]+)":\s*"')
+# Block openers, mapped to a language:
+#   i18n.go        →  "en": {          /  "fr": {
+#   i18n_*.go      →  var <name>EN = map[string]string{   (case-insensitive EN/FR suffix)
+EN_OPENERS = (
+    re.compile(r'^\s+"en":\s*\{'),
+    re.compile(r'^\s*var\s+\w*[Ee][Nn]\s*=\s*map\[string\]string\{'),
+)
+FR_OPENERS = (
+    re.compile(r'^\s+"fr":\s*\{'),
+    re.compile(r'^\s*var\s+\w*[Ff][Rr]\s*=\s*map\[string\]string\{'),
+)
 
-def extract_keys(text: str, lang: str) -> set[str]:
-    """Extract all translation keys defined for *lang* in the translations map.
 
-    Matches lines like:
-        "some.key": "some value",
-    inside the block for a given language.  The parser is line-oriented and
-    state-machine-based to be robust against minor formatting changes.
+def collect(text: str, openers) -> set[str]:
+    """Collect all "key": values inside every block opened by one of *openers*.
+
+    Line-oriented + brace-depth tracked, so it survives formatting changes and
+    handles multiple blocks (one file can hold several maps).
     """
     keys: set[str] = set()
-
-    # Find the opening brace of the language block: `"<lang>": {`
-    lang_pattern = re.compile(
-        r'^\s+"' + re.escape(lang) + r'":\s*\{',
-    )
-    key_pattern = re.compile(r'^\s+"([^"]+)":\s*"')
-
     inside = False
     depth = 0
-
     for line in text.splitlines():
         if not inside:
-            if lang_pattern.match(line):
+            if any(o.match(line) for o in openers):
                 inside = True
                 depth = 1
             continue
-
-        # Track brace depth to know when the language block ends.
         depth += line.count('{') - line.count('}')
         if depth <= 0:
-            break
-
-        m = key_pattern.match(line)
+            inside = False
+            continue
+        m = KEY_RE.match(line)
         if m:
             keys.add(m.group(1))
-
     return keys
 
 
 def main() -> int:
-    repo_root = Path(__file__).parent.parent
-    i18n_file = repo_root / 'internal' / 'server' / 'i18n.go'
-
-    if not i18n_file.exists():
-        print(f'ERROR: {i18n_file} not found', file=sys.stderr)
+    server_dir = Path(__file__).parent.parent / 'internal' / 'server'
+    files = sorted(server_dir.glob('i18n*.go'))
+    if not files:
+        print(f'ERROR: no i18n*.go found in {server_dir}', file=sys.stderr)
         return 1
 
-    text = i18n_file.read_text(encoding='utf-8')
+    en_keys: set[str] = set()
+    fr_keys: set[str] = set()
+    for f in files:
+        text = f.read_text(encoding='utf-8')
+        en_keys |= collect(text, EN_OPENERS)
+        fr_keys |= collect(text, FR_OPENERS)
 
-    en_keys = extract_keys(text, 'en')
-    fr_keys = extract_keys(text, 'fr')
-
-    if not en_keys:
-        print('ERROR: Could not extract EN keys from i18n.go', file=sys.stderr)
-        return 1
-    if not fr_keys:
-        print('ERROR: Could not extract FR keys from i18n.go', file=sys.stderr)
+    if not en_keys or not fr_keys:
+        print('ERROR: could not extract keys (EN=%d, FR=%d)' % (len(en_keys), len(fr_keys)),
+              file=sys.stderr)
         return 1
 
     missing_fr = en_keys - fr_keys
     missing_en = fr_keys - en_keys
-
     ok = True
 
     if missing_fr:
@@ -82,7 +86,6 @@ def main() -> int:
         for k in sorted(missing_fr):
             print(f'  {k}')
         ok = False
-
     if missing_en:
         print(f'FAIL: {len(missing_en)} key(s) present in FR but missing from EN:')
         for k in sorted(missing_en):
@@ -90,14 +93,12 @@ def main() -> int:
         ok = False
 
     if ok:
-        print(f'OK: EN and FR are in parity ({len(en_keys)} keys each)')
+        print(f'OK: EN and FR are in parity ({len(en_keys)} keys each, '
+              f'across {len(files)} file(s))')
         return 0
 
-    print(
-        '\nHint: add missing keys to both "en" and "fr" blocks in '
-        'internal/server/i18n.go',
-        file=sys.stderr,
-    )
+    print('\nHint: keys are split across i18n.go / i18n_reskin.go / i18n_desktop.go — '
+          'add missing ones to the matching EN and FR block.', file=sys.stderr)
     return 1
 
 
