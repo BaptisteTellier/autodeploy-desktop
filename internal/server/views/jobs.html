@@ -8,12 +8,14 @@ async function deleteJob(id) {
   if (res.ok) { location.reload(); }
   else { alert('Delete failed: ' + (await res.text())); }
 }
+{{if not .Desktop}}
 async function deleteDeployment(id) {
   if (!confirm('{{t "jobs.delete"}} ' + id.slice(0, 8) + '…?')) return;
   const res = await fetch('/deploy/' + id, { method: 'DELETE' });
   if (res.ok) { location.reload(); }
   else { alert('Delete failed: ' + (await res.text())); }
 }
+{{end}}
 </script>
 
 <div style="display:flex;flex-direction:column;gap:20px;">
@@ -73,6 +75,7 @@ async function deleteDeployment(id) {
   </div>
 
   <!-- ===================== Deployments ===================== -->
+  {{if not .Desktop}}
   <div class="ad-card">
     <div class="ad-card-head">
       <span class="ad-card-ico"><span class="mi">rocket_launch</span></span>
@@ -121,6 +124,7 @@ async function deleteDeployment(id) {
     <div style="padding:22px 18px;font-size:13px;color:var(--faint);">{{t "deploy.none"}} <a href="/deploy" class="ad-btn-link">{{t "deploy.launch"}}</a>.</div>
     {{end}}
   </div>
+  {{end}}
 
 </div>
 {{end}}

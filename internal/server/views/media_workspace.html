@@ -31,6 +31,18 @@
          }
          if(failures) alert({{tjs "js.deletions_failed"}}.replace('{n}', failures));
          location.reload();
+       },
+       up:{busy:false, pct:0, err:''},
+       uploadFile(file){
+         if(!file) return;
+         this.up={busy:true, pct:0, err:''};
+         const xhr=new XMLHttpRequest();
+         xhr.open('POST','/media/workspace/upload');
+         xhr.upload.addEventListener('progress', e=>{ if(e.lengthComputable) this.up.pct=Math.round(e.loaded/e.total*100); });
+         xhr.addEventListener('load', ()=>{ if(xhr.status>=200 && xhr.status<400){ location.reload(); } else { this.up.busy=false; this.up.err='HTTP '+xhr.status; } });
+         xhr.addEventListener('error', ()=>{ this.up.busy=false; this.up.err='network error'; });
+         const fd=new FormData(); fd.append('file', file);
+         xhr.send(fd);
        }
      }">
 
@@ -47,15 +59,25 @@
               class="ad-btn ad-btn-red">
         <span class="mi">delete</span>{{t "common.delete"}} <span x-text="count"></span> {{t "common.selected"}}
       </button>
-      <form method="POST" action="/media/workspace/upload" enctype="multipart/form-data">
-        <label class="ad-btn ad-btn-primary" style="cursor:pointer;">
-          <span class="mi">upload</span>{{t "ws.upload_label"}}
-          <input type="file" name="file" accept=".iso" style="display:none;"
-                 onchange="document.getElementById('ws-status').textContent={{tjs "ws.uploading"}}; this.form.submit();">
-        </label>
-      </form>
+      <label class="ad-btn ad-btn-primary" style="cursor:pointer;" :class="up.busy ? 'ad-btn-secondary' : ''" :style="up.busy ? 'pointer-events:none;opacity:.6;' : ''">
+        <span class="mi">upload</span>{{t "ws.upload_label"}}
+        <input type="file" accept=".iso" style="display:none;"
+               @change="uploadFile($event.target.files[0])">
+      </label>
     </div>
   </div>
+
+  <!-- Upload progress -->
+  <div x-show="up.busy" x-cloak style="max-width:420px;margin-top:12px;display:flex;flex-direction:column;gap:5px;">
+    <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted);">
+      <span>{{t "ws.uploading"}}</span>
+      <span x-text="up.pct+'%'"></span>
+    </div>
+    <div style="width:100%;background:#E9EDF0;border-radius:999px;height:8px;overflow:hidden;">
+      <div style="background:var(--vg);height:8px;border-radius:999px;transition:width 300ms;" :style="'width:'+up.pct+'%'"></div>
+    </div>
+  </div>
+  <div x-show="up.err" x-cloak class="ad-warn" style="margin-top:12px;"><span class="mi">error</span><span x-text="up.err"></span></div>
 
   <!-- File list -->
   <div class="ad-card">

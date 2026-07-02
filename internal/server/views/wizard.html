@@ -79,7 +79,16 @@
                     class="ad-btn" :class="isoMode==='select' ? 'ad-btn-primary' : 'ad-btn-secondary'">{{t "wiz.iso_select"}}</button>
             <button type="button" @click="isoMode='upload'"
                     class="ad-btn" :class="isoMode==='upload' ? 'ad-btn-primary' : 'ad-btn-secondary'">{{t "wiz.iso_upload"}}</button>
+            {{if .Desktop}}
+            <button type="button" @click="browseISO()"
+                    class="ad-btn" :class="isoMode==='browse' ? 'ad-btn-primary' : 'ad-btn-secondary'">{{t "wiz.iso_browse"}}</button>
+            {{end}}
           </div>
+
+          {{if .Desktop}}
+          <!-- Browse result — shown when an absolute path was picked -->
+          <div x-show="isoMode==='browse' && isoSelected" x-cloak class="ad-info mono" style="margin-bottom:10px;word-break:break-all;" x-text="isoSelected"></div>
+          {{end}}
 
           <!-- Select existing — fully reactive, list refreshes after upload -->
           <div x-show="isoMode==='select'">

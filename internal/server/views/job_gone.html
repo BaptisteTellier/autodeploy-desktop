@@ -1,20 +1,24 @@
+{{define "views/job_gone.html"}}{{template "layout.html" .}}{{end}}
+
 {{define "content"}}
-<div class="max-w-xl mx-auto mt-10 text-center">
-  <div class="text-5xl mb-4">🕓</div>
-  <h1 class="text-xl font-semibold text-slate-800 mb-2">{{t "job.gone.title"}}</h1>
-  <p class="text-slate-600 mb-2">{{t "job.gone.body"}}</p>
-  <p class="text-xs text-slate-400 font-mono mb-6">{{.JobID}}</p>
-  <div class="flex items-center justify-center gap-3">
-    {{if .HasOutput}}
-    <a href="/media/output/{{.JobID}}"
-       class="px-4 py-2 rounded bg-emerald-700 text-white text-sm hover:bg-emerald-600">
-      📦 {{t "job.gone.view_output"}}
-    </a>
-    {{end}}
-    <a href="/jobs"
-       class="px-4 py-2 rounded border border-slate-300 text-slate-700 text-sm hover:bg-slate-100">
-      {{t "job.gone.back"}}
-    </a>
+<div style="max-width:460px;margin:56px auto 0;text-align:center;">
+  <div class="ad-card" style="padding:34px 28px;">
+    <div style="width:56px;height:56px;border-radius:14px;background:var(--sunken);color:var(--faint);display:inline-flex;align-items:center;justify-content:center;margin-bottom:16px;">
+      <span class="mi" style="font-size:28px;">schedule</span>
+    </div>
+    <div class="ad-h1" style="font-size:20px;">{{t "job.gone.title"}}</div>
+    <div class="ad-subt" style="margin-top:8px;">{{t "job.gone.body"}}</div>
+    <div class="mono" style="font-size:11.5px;color:var(--faint);margin-top:14px;">{{.JobID}}</div>
+    <div style="display:flex;align-items:center;justify-content:center;gap:10px;margin-top:22px;">
+      {{if .HasOutput}}
+      <a href="/media/output/{{.JobID}}" class="ad-btn ad-btn-green">
+        <span class="mi">inventory_2</span>{{t "job.gone.view_output"}}
+      </a>
+      {{end}}
+      <a href="/jobs" class="ad-btn ad-btn-secondary">
+        <span class="mi">arrow_back</span>{{t "job.gone.back"}}
+      </a>
+    </div>
   </div>
 </div>
 {{end}}

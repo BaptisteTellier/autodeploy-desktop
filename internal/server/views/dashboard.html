@@ -4,7 +4,7 @@
   <!-- page header -->
   <div class="ad-head">
     <div>
-      <div class="ad-eyebrow">autodeploy-web</div>
+      <div class="ad-eyebrow">autodeploy-desktop</div>
       <div class="ad-h1 lg" style="margin-top:3px;" x-show="mode==='launch'">{{t "dash.heading_launch"}}</div>
       <div class="ad-h1 lg" style="margin-top:3px;" x-show="mode==='ops'" x-cloak>{{t "dash.heading_ops"}}</div>
       <div class="ad-subt" style="margin-top:5px;" x-show="mode==='launch'">{{t "dash.sub_launch"}}</div>
@@ -18,7 +18,7 @@
 
   <!-- ===================== LAUNCHPAD ===================== -->
   <div x-show="mode==='launch'">
-    <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin-bottom:24px;">
+    <div style="display:grid;grid-template-columns:{{if .Desktop}}minmax(0,1fr){{else}}repeat(3,minmax(0,1fr)){{end}};gap:18px;margin-bottom:24px;">
 
       <div class="ad-card" style="border-radius:10px;padding:22px;display:flex;flex-direction:column;transition:box-shadow 160ms,transform 160ms;" onmouseover="this.style.boxShadow='0 10px 28px rgba(28,32,41,.12)';this.style.transform='translateY(-3px)'" onmouseout="this.style.boxShadow='';this.style.transform=''">
         <div style="width:52px;height:52px;border-radius:12px;background:var(--vg-50);color:var(--vg-deep);display:flex;align-items:center;justify-content:center;margin-bottom:16px;"><span class="mi" style="font-size:27px;">album</span></div>
@@ -30,6 +30,7 @@
         </div>
       </div>
 
+      {{if not .Desktop}}
       <div class="ad-card" style="border-radius:10px;padding:22px;display:flex;flex-direction:column;transition:box-shadow 160ms,transform 160ms;" onmouseover="this.style.boxShadow='0 10px 28px rgba(28,32,41,.12)';this.style.transform='translateY(-3px)'" onmouseout="this.style.boxShadow='';this.style.transform=''">
         <div style="width:52px;height:52px;border-radius:12px;background:var(--vg-50);color:var(--vg-deep);display:flex;align-items:center;justify-content:center;margin-bottom:16px;"><span class="mi" style="font-size:27px;">rocket_launch</span></div>
         <div style="font-family:var(--font-display);font-size:19px;font-weight:500;color:var(--ink);">{{t "dash.card_deploy_title"}}</div>
@@ -47,11 +48,12 @@
           <a href="/craft-api" class="ad-btn ad-btn-secondary"><span class="mi">code</span>{{t "dash.card_craft_cta"}}</a>
         </div>
       </div>
+      {{end}}
 
     </div>
 
     <!-- recent split -->
-    <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;">
+    <div style="display:grid;grid-template-columns:{{if .Desktop}}minmax(0,1fr){{else}}repeat(2,minmax(0,1fr)){{end}};gap:18px;">
       <div class="ad-card">
         <div class="ad-card-head" style="justify-content:space-between;">
           <span class="ad-card-title">{{t "dash.recent_iso"}}</span>
@@ -72,6 +74,7 @@
         {{end}}
       </div>
 
+      {{if not .Desktop}}
       <div class="ad-card">
         <div class="ad-card-head" style="justify-content:space-between;">
           <span class="ad-card-title">{{t "dash.recent_dep"}}</span>
@@ -91,18 +94,20 @@
           <div style="padding:22px 18px;font-size:13px;color:var(--faint);">{{t "dash.no_dep"}}</div>
         {{end}}
       </div>
+      {{end}}
     </div>
   </div>
 
   <!-- ===================== CONSOLE ===================== -->
   <div x-show="mode==='ops'" x-cloak>
     <!-- KPI tiles -->
-    <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-bottom:18px;">
+    <div style="display:grid;grid-template-columns:{{if .Desktop}}repeat(2,minmax(0,1fr)){{else}}repeat(4,minmax(0,1fr)){{end}};gap:16px;margin-bottom:18px;">
       <div class="ad-kpi">
         <div class="ad-kpi-top"><span class="ad-kpi-label">{{t "dash.kpi_isos"}}</span><span class="ad-kpi-ico" style="background:var(--vg-50);color:var(--vg-deep);"><span class="mi">album</span></span></div>
         <div class="ad-kpi-val">{{.KPIIsos}}</div>
         <div class="ad-kpi-meta" style="color:#3F6E1F;">{{.KPIIsosMeta}}</div>
       </div>
+      {{if not .Desktop}}
       <div class="ad-kpi">
         <div class="ad-kpi-top"><span class="ad-kpi-label">{{t "dash.kpi_deploys"}}</span><span class="ad-kpi-ico" style="background:#E4F2FB;color:#0779A5;"><span class="mi">rocket_launch</span></span></div>
         <div class="ad-kpi-val">{{.KPIDeploys}}</div>
@@ -113,6 +118,7 @@
         <div class="ad-kpi-val">{{.KPISuccess}}%</div>
         <div class="ad-kpi-meta" style="color:var(--muted);">{{.KPISuccessMeta}}</div>
       </div>
+      {{end}}
       <a href="/media/workspace" style="text-decoration:none;color:inherit;display:block;">
       <div class="ad-kpi">
         <div class="ad-kpi-top"><span class="ad-kpi-label">{{t "dash.kpi_sources"}}</span><span class="ad-kpi-ico" style="background:#EEF1F4;color:var(--body);"><span class="mi">folder_open</span></span></div>
@@ -149,6 +155,7 @@
             </tbody>
           </table>
         </div>
+        {{if not .Desktop}}
         <!-- recent deployments table -->
         <div class="ad-card">
           <div class="ad-card-head" style="justify-content:space-between;">
@@ -174,17 +181,19 @@
             </tbody>
           </table>
         </div>
+        {{end}}
       </div>
 
       <!-- right rail -->
       <div style="display:flex;flex-direction:column;gap:18px;">
         <div class="ad-card">
           <div class="ad-card-head"><span class="ad-card-title">{{t "dash.quick_start"}}</span></div>
-          <a href="/new" style="display:flex;align-items:center;gap:12px;padding:12px 18px;border-bottom:1px solid var(--line);text-decoration:none;" onmouseover="this.style.background='var(--vg-tint)'" onmouseout="this.style.background=''">
+          <a href="/new" style="display:flex;align-items:center;gap:12px;padding:12px 18px;{{if not .Desktop}}border-bottom:1px solid var(--line);{{end}}text-decoration:none;" onmouseover="this.style.background='var(--vg-tint)'" onmouseout="this.style.background=''">
             <span style="width:34px;height:34px;border-radius:8px;background:var(--vg-50);color:var(--vg-deep);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;"><span class="mi" style="font-size:19px;">album</span></span>
             <div style="flex:1;"><div style="font-weight:600;font-size:13px;color:var(--ink);">{{t "dash.qs_newjob_title"}}</div><div style="font-size:11.5px;color:var(--faint);">{{t "dash.qs_newjob_sub"}}</div></div>
             <span class="mi" style="font-size:18px;color:var(--faint);">chevron_right</span>
           </a>
+          {{if not .Desktop}}
           <a href="/deploy" style="display:flex;align-items:center;gap:12px;padding:12px 18px;border-bottom:1px solid var(--line);text-decoration:none;" onmouseover="this.style.background='var(--vg-tint)'" onmouseout="this.style.background=''">
             <span style="width:34px;height:34px;border-radius:8px;background:var(--vg-50);color:var(--vg-deep);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;"><span class="mi" style="font-size:19px;">rocket_launch</span></span>
             <div style="flex:1;"><div style="font-weight:600;font-size:13px;color:var(--ink);">{{t "dash.qs_deploy_title"}}</div><div style="font-size:11.5px;color:var(--faint);">{{t "dash.qs_deploy_sub"}}</div></div>
@@ -195,6 +204,7 @@
             <div style="flex:1;"><div style="font-weight:600;font-size:13px;color:var(--ink);">{{t "dash.qs_craft_title"}}</div><div style="font-size:11.5px;color:var(--faint);">{{t "dash.qs_craft_sub"}}</div></div>
             <span class="mi" style="font-size:18px;color:var(--faint);">chevron_right</span>
           </a>
+          {{end}}
         </div>
 
         <div class="ad-card">

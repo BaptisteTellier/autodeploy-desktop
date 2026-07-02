@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>autodeploy-web · {{.Version}}{{if .Commit}}+{{.Commit}}{{end}}</title>
+<title>autodeploy-desktop · {{.Version}}{{if .Commit}}+{{.Commit}}{{end}}</title>
 
 <link rel="stylesheet" href="/static/tailwind.css">
 <script src="/static/tailwind.js"></script>
@@ -271,7 +271,7 @@
   <aside class="ad-sidebar">
     <a href="/" class="ad-brand">
       <span class="ad-brand-tile"><span class="mi" style="font-size:20px;">rocket_launch</span></span>
-      <span class="ad-brand-word">autodeploy<span style="color:var(--vg);">-web</span></span>
+      <span class="ad-brand-word">autodeploy<span style="color:var(--vg);">-desktop</span></span>
     </a>
 
     <nav class="ad-nav">
@@ -291,6 +291,7 @@
         </a>
       </div>
 
+      {{if not .Desktop}}
       <div class="ad-group">
         <div class="ad-group-label">{{t "shell.group.deploy"}}</div>
         <a href="/deploy" class="ad-navrow{{if eq .NavSection "deploy"}} active{{end}}">
@@ -300,6 +301,7 @@
           <span class="mi">code</span><span>{{t "shell.nav.craft"}}</span>
         </a>
       </div>
+      {{end}}
 
       <div class="ad-group">
         <div class="ad-group-label">{{t "shell.group.library"}}</div>
@@ -326,10 +328,15 @@
       <a href="/admin" class="ad-navrow{{if eq .NavSection "admin"}} active{{end}}">
         <span class="mi">settings</span><span>{{t "shell.nav.settings"}}</span>
       </a>
-      <a href="https://github.com/BaptisteTellier/autodeploy-web" target="_blank" rel="noopener" class="ad-navrow">
+      <a href="https://github.com/BaptisteTellier/autodeploy-desktop" target="_blank" rel="noopener" class="ad-navrow">
         <span class="mi">code</span><span>{{t "shell.nav.github"}}</span>
         <span class="mi" style="font-size:14px;margin-left:auto;opacity:.6;">open_in_new</span>
       </a>
+      {{if .Desktop}}
+      <div class="ad-navrow" role="button" tabindex="0" onclick="fetch('/quit',{method:'POST'})" style="cursor:pointer;">
+        <span class="mi">power_settings_new</span><span>{{t "shell.nav.quit"}}</span>
+      </div>
+      {{end}}
       <div class="ad-ver" title="version {{.Version}}{{if .Commit}} · commit {{.Commit}}{{end}}{{if .BuildDate}} · built {{.BuildDate}}{{end}}">
         v{{.Version}}{{if .Commit}} · {{.Commit}}{{end}}
       </div>
