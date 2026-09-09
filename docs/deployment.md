@@ -1,82 +1,88 @@
 # Deployment
 
-## Docker Compose (recommended)
+`autodeploy-desktop` is a portable folder, not a service. There is nothing to
+install, nothing to configure and no port to expose — the HTTP server binds
+`127.0.0.1` on an ephemeral port and is reachable only from the machine it
+runs on.
 
-```yaml
-services:
-  autodeploy-web:
-    image: ghcr.io/baptistetellier/autodeploy-web:latest
-    restart: unless-stopped
-    ports:
-      - "8080:8080"
-    volumes:
-      - ./data/iso:/data/iso
-      - ./data/output:/data/output
-      - ./data/license:/data/license
-      - ./data/conf:/data/conf
-      - ./data/configs:/data/configs
+## Installing
+
+1. Download `autodeploy-desktop-<version>-win-x64.zip` from the
+   [Releases](https://github.com/BaptisteTellier/autodeploy-desktop/releases) page.
+2. Extract it anywhere the current user can write — e.g. `C:\Tools\autodeploy-desktop\`.
+   A network share or a synced folder (OneDrive, Dropbox) works but will be
+   slow: builds write tens of GB through `data\work\`.
+3. Run `autodeploy-desktop.exe`.
+
+`data\` is created on first launch next to the executable. To put it
+elsewhere (a fast local SSD, say), set `DATA_DIR` before launching:
+
+```powershell
+$env:DATA_DIR = 'D:\autodeploy-data'
+.\autodeploy-desktop.exe
 ```
 
-## Plain Docker
+### Windows SmartScreen
 
-```bash
-docker run -d --name autodeploy-web \
-  -p 8080:8080 \
-  -v $(pwd)/data/iso:/data/iso \
-  -v $(pwd)/data/output:/data/output \
-  -v $(pwd)/data/license:/data/license \
-  -v $(pwd)/data/conf:/data/conf \
-  -v $(pwd)/data/configs:/data/configs \
-  ghcr.io/baptistetellier/autodeploy-web:latest
-```
+The executable is not code-signed, so SmartScreen shows "Windows protected
+your PC" on first run. **More info → Run anyway.** Builds are produced in
+GitHub Actions from this repository — see
+[.github/workflows/build.yml](../.github/workflows/build.yml) and the
+SHA-256 published with each release.
 
-## Behind a reverse proxy (HTTPS)
+### WebView2
 
-Caddy snippet:
+The UI renders in the WebView2 runtime, which ships with Windows 11 and most
+Windows 10 installs. If it is missing, the app logs a warning and opens the
+wizard in the default browser instead — everything still works.
 
-```caddyfile
-veeam-builder.example.lan {
-    reverse_proxy localhost:8080 {
-        flush_interval -1   # required for SSE
-    }
-}
-```
+## Environment overrides
 
-Traefik labels:
+All optional; defaults are chosen so the bundle just works.
 
-```yaml
-labels:
-  - "traefik.enable=true"
-  - "traefik.http.routers.adw.rule=Host(`veeam-builder.example.lan`)"
-  - "traefik.http.services.adw.loadbalancer.server.port=8080"
-  # SSE needs no buffering:
-  - "traefik.http.middlewares.no-buffer.buffering.maxResponseBodyBytes=0"
-```
+| Variable | Default | Purpose |
+|---|---|---|
+| `DATA_DIR` | `<exe dir>\data` | Where ISOs, output, presets and `jobs.db` live |
+| `AUTODEPLOY_DIR` | `<exe dir>\autodeploy` | Folder holding the pinned `autodeploy.ps1` |
+| `PWSH_EXE` | `<exe dir>\pwsh\pwsh.exe` | PowerShell 7 binary to run the PS1 with |
+| `PS_SCRIPT` | `autodeploy.ps1` | Script name inside `AUTODEPLOY_DIR` |
+| `WORKER_CONCURRENCY` | `1` | Parallel builds. Raise only if `data\` has the IOPS |
+| `AUTH_DISABLED` | `1` | Set to `0` to require the shared upstream login |
+| `ADMIN_PASSWORD_HASH` | — | bcrypt hash, used when `AUTH_DISABLED=0` |
 
 ## Sizing
 
-- **Disk**: source ISO + ~2× space during build (working copy + output). For a 20 GB Veeam ISO budget ~60 GB free under `data/`.
-- **RAM**: 1–2 GB is plenty. xorriso is I/O bound, not memory bound.
-- **CPU**: 2 vCPU is fine for one build at a time; raise `WORKER_CONCURRENCY` only if you can also raise `data/` IOPS.
+- **Disk**: the source ISO is read in place and never copied by the app, but
+  the PS1 makes its own working copy. Budget roughly **2× the ISO size free
+  under `data\`** — about 60 GB for a 20 GB Veeam ISO.
+- **RAM**: 1–2 GB. xorriso is I/O bound, not memory bound.
+- **CPU**: any modern dual-core is fine for one build at a time.
+- Antivirus real-time scanning on `data\work\` is the single biggest cause of
+  slow builds. Excluding that folder typically halves build time.
 
 ## Updating
 
-```bash
-docker compose pull
-docker compose up -d
-```
+Download the newer zip and extract it over the old folder, or extract it
+fresh and copy your `data\` across. Nothing is written outside the bundle
+folder, so there is no uninstall step — delete the folder.
 
-A new image is published automatically when:
-1. A new release of `autodeploy.ps1` is tagged upstream → the
-   `release-watcher` workflow opens a PR here.
-2. The PR merges to `main` → the `build-image` workflow rebuilds the
-   image and tags `latest` + a semver tag matching the upstream version.
+Each release bakes in a pinned copy of `autodeploy.ps1` (see
+`autodeploy\.pinned-version`). To try a different PS1 without rebuilding,
+drop it at `data\autodeploy\autodeploy.ps1` — the runner prefers that file
+over the bundled one when it exists.
 
 ## Backups
 
-What to back up:
-- `data/configs/` — your saved JSON presets.
-- `data/output/` — generated ISOs (only if you don't want to regenerate them).
+Worth backing up:
 
-Everything else (`data/iso/`, `data/license/`) is user-provided and can
-be re-uploaded.
+- `data\configs\` — your saved JSON presets.
+- `data\output\` — generated ISOs, if regenerating them is inconvenient.
+- `data\settings.json` — UI settings.
+
+Everything else is either user-provided (`data\iso\`, `data\license\`,
+`data\conf\`) or disposable (`data\work\` is wiped on every launch,
+`data\jobs.db` is history only).
+
+> Presets and generated `.cfg` files contain appliance passwords and MFA
+> secrets in cleartext. Back them up somewhere you would be comfortable
+> storing credentials.
