@@ -10,7 +10,7 @@
 
 ## What it does
 
-`autodeploy-desktop` packages [`autodeploy.ps1`](https://github.com/BaptisteTellier/autodeploy) (**v2.8**) in a **single portable folder** for Windows. Extract the zip, double-click the exe, point to your Veeam source ISO, follow the wizard, and get a customised ISO in `data\output\`.
+`autodeploy-desktop` packages [`autodeploy.ps1`](https://github.com/BaptisteTellier/autodeploy) (**v2.9**) in a **single portable folder** for Windows. Extract the zip, double-click the exe, point to your Veeam source ISO, follow the wizard, and get a customised ISO in `data\output\`.
 
 Everything needed to run is included in the zip:
 
@@ -20,6 +20,14 @@ Everything needed to run is included in the zip:
 - **bin/wsl.exe** — Go shim that intercepts `wsl xorriso …` calls from the PS1 and forwards them to the bundled runtime.
 - **autodeploy/autodeploy.ps1** — pinned copy of the PowerShell script baked into the bundle.
 - **data/** — created on first launch: `iso/`, `output/`, `license/`, `conf/`, `configs/`, `work/`, plus `jobs.db` (job history) and `settings.json`.
+
+---
+
+## What's New
+
+**Custom `/etc/hosts` entries** — ships with [autodeploy v2.9](https://github.com/BaptisteTellier/autodeploy). In the **Guided wizard** or the **New ISO job** form, the network section now has an *Extra /etc/hosts entries* box: one `<ip> <name> [alias...]` line per entry, comment lines (`# ...`) allowed. They are **appended** to the appliance's `/etc/hosts`, so the stock `localhost` / `::1` lines survive. Leave it empty and the file is untouched.
+
+**Also in v2.9** — `CFGOnly` no longer rewrites your source ISO. The extraction step used to open the image read-write and commit a new session on exit, appending ~2.5 MiB to the original on every config-only run.
 
 ---
 
@@ -165,7 +173,7 @@ make tidy
 |---|---|
 | PowerShell 7.4.x | `$PWSH_VERSION` in `scripts\fetch-runtime.ps1` (currently **7.4.10**) |
 | MSYS2 packages | Latest from pacman at fetch time; pin by hardcoding `.pkg.tar.zst` URLs for reproducibility |
-| autodeploy.ps1 | `-AutodeployVersion` parameter of `build-bundle.ps1` (default: `main` — currently **v2.8**) |
+| autodeploy.ps1 | `-AutodeployVersion` parameter of `build-bundle.ps1` (default: `main` — currently **v2.9**) |
 
 ---
 
