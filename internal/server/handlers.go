@@ -210,14 +210,14 @@ func (s *Server) handleListBuilds(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleMedia keeps one entry point for both media tabs: ?tab=built opens
-// the built media list, anything else the source ISOs.
+// handleMedia keeps one entry point for both media tabs: ?tab=source opens
+// the source ISOs, anything else the built media list (the first tab).
 func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Query().Get("tab") == "built" {
-		http.Redirect(w, r, "/media/output", http.StatusFound)
+	if r.URL.Query().Get("tab") == "source" {
+		http.Redirect(w, r, "/media/workspace", http.StatusFound)
 		return
 	}
-	http.Redirect(w, r, "/media/workspace", http.StatusFound)
+	http.Redirect(w, r, "/media/output", http.StatusFound)
 }
 
 // templateRow is one saved setup on the Templates page.

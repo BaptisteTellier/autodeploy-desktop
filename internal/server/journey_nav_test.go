@@ -15,9 +15,10 @@ func TestJourneyNavRedirects(t *testing.T) {
 	}
 	ck := sessionCookieFor(s)
 	cases := map[string]string{
-		"/jobs":            "/builds",
-		"/media":           "/media/workspace",
-		"/media?tab=built": "/media/output",
+		"/jobs":             "/builds",
+		"/media":            "/media/output",
+		"/media?tab=built":  "/media/output",
+		"/media?tab=source": "/media/workspace",
 	}
 	for path, want := range cases {
 		rec := doReq(h, "GET", path, func(r *http.Request) { r.AddCookie(ck) })
