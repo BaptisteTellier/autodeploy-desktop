@@ -100,7 +100,7 @@ jobs:
         shell: pwsh
         run: |
           $ver = '${{ github.event.inputs.autodeploy_version }}'
-          if (-not $ver) { $ver = 'main' }
+          if (-not $ver) { $ver = 'v2.10' }
           echo "version=$ver" >> $env:GITHUB_OUTPUT
 
       - name: Build portable bundle

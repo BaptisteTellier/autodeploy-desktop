@@ -2,8 +2,9 @@
 
 `autodeploy-desktop` is a portable Windows wrapper around the existing
 PowerShell tool [BaptisteTellier/autodeploy](https://github.com/BaptisteTellier/autodeploy)
-(currently **v2.8**). It does **not** re-implement any of the kickstart /
-GRUB / xorriso logic — it renders a JSON config and runs the PS1 against it.
+(pinned at **v2.10**). It does **not** re-implement any of the configuration
+disk / kickstart / GRUB / xorriso logic — it renders a JSON config and runs the
+PS1 against it.
 
 The web UI is shared with [`autodeploy-web`](https://github.com/BaptisteTellier/autodeploy-web):
 the `internal/server`, `internal/config` and `internal/job` packages are kept
@@ -29,9 +30,8 @@ PowerShell. Paths are resolved relative to the executable.
   │     └── .pinned-version         tag/branch it was fetched from
   └── data/                         created on first launch
         ├── iso/                    optional drop folder for source ISOs
-        ├── output/<jobID>/         generated ISOs + .cfg files
+        ├── output/<jobID>/         configuration disk (<hostname>_seed.iso), or ISO + .cfg files
         ├── license/                .lic files
-        ├── conf/                   unattended.xml, .bco, …
         ├── configs/                saved JSON presets
         ├── work/                   per-job staging (wiped on every launch)
         ├── jobs.db                 SQLite job history
@@ -70,7 +70,7 @@ handlers.handleCreateJob
   │  job.Runner.Run
   │     ├── mkdir data/work/<jobID>                     ← cwd for the PS1
   │     ├── stage autodeploy.ps1 + the job config into it
-  │     ├── junction (or copy) license/ and conf/ in under their bare names
+  │     ├── junction (or copy) license/ in under its bare name
   │     ├── exec pwsh.exe -File autodeploy.ps1 -ConfigFile .job-<id>.json
   │     │      └── PS1 calls `wsl xorriso …` → bin/wsl.exe → runtime xorriso.exe
   │     ├── stream stdout/stderr → job.AppendLine (secrets scrubbed)

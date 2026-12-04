@@ -22,7 +22,8 @@
 
 .PARAMETER AutodeployVersion
     The tag/branch of BaptisteTellier/autodeploy to fetch autodeploy.ps1 from.
-    Defaults to "main". Pin to a specific tag (e.g. "v2.6.2") for releases.
+    Defaults to the pinned release tag "v2.10" (first version with the
+    configuration-disk method). Pass "main" to try the latest script.
 
 .PARAMETER SkipRuntime
     Skip running fetch-runtime.ps1 (useful when runtime/ is already populated).
@@ -39,7 +40,7 @@
 [CmdletBinding()]
 param(
     [string] $Version           = '',
-    [string] $AutodeployVersion = 'main',
+    [string] $AutodeployVersion = 'v2.10',
     [switch] $SkipRuntime,
     [switch] $SkipFetch
 )
