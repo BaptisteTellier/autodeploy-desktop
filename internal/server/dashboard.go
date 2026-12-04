@@ -1,12 +1,14 @@
 package server
 
 import (
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/BaptisteTellier/autodeploy-desktop/internal/config"
+	"github.com/BaptisteTellier/autodeploy-desktop/internal/job"
 )
 
 // isoFile is a Source ISO entry for the dashboard "Source ISOs" card / KPI.
@@ -45,31 +47,32 @@ func listSourceISOs(dir string) []isoFile {
 	return out
 }
 
-// handleIndex renders the dashboard at "/" — the launcher (Launchpad) and an
-// ops overview (Console), toggled client-side. The expert build form lives at
-// /new (handleNewJob).
+// handleIndex renders the dashboard at "/": the first-run checklist, the
+// launch card and the recent builds. The expert build form lives at /new
+// (handleNewJob). Desktop has no deployment half, so the checklist ends at the
+// build and is hidden once a build has succeeded.
+// handleIndex must only be registered as "GET /{$}". Registered as "GET /"
+// it would also answer every unknown path.
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	jobs := s.deps.JobManager.List() // newest first
-	isos := listSourceISOs(filepath.Join(s.deps.DataDir, "iso"))
 
-	// --- KPIs -------------------------------------------------------------
-	jobsDone := 0
+	// A source ISO counts as present when an ISO is staged or a
+	// configuration-disk build exists (that method needs no ISO to build).
+	check := map[string]bool{}
+	check["ISO"] = len(listSourceISOs(filepath.Join(s.deps.DataDir, "iso"))) > 0
+	check["Licence"] = len(listDir(filepath.Join(s.deps.DataDir, "license"), []string{".lic"})) > 0
+	check["Build"] = len(jobs) > 0
 	for _, j := range jobs {
-		if string(j.State) == "done" {
-			jobsDone++
+		if j.Method == config.MethodSeed {
+			check["ISO"] = true
 		}
-	}
-	var isoBytes int64
-	for _, f := range isos {
-		isoBytes += f.Size
+		if j.State == job.StateDone {
+			check["Done"] = true
+		}
 	}
 
 	s.render(w, r, "views/dashboard.html", map[string]any{
-		"RecentJobs":  firstN(jobs, 5),
-		"SourceISOs":  isos,
-		"KPIIsos":     len(jobs),
-		"KPIIsosMeta": fmt.Sprintf("%d succeeded", jobsDone),
-		"KPISources":  len(isos),
-		"KPISourceSz": isoBytes,
+		"Check":      check,
+		"RecentJobs": firstN(jobs, 5),
 	})
 }

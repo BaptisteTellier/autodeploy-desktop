@@ -47,7 +47,48 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 2. Workspace ISOs
+	// 2. Builds: by id prefix, hostname or appliance type. Running and failed
+	// jobs come from the job manager; finished outputs from the output folders.
+	seen := map[string]bool{}
+	addBuild := func(id, appliance, hostname, net string) bool {
+		if id == "" || seen[id] {
+			return false
+		}
+		if !strings.HasPrefix(strings.ToLower(id), q) && !contains(hostname) {
+			return false
+		}
+		seen[id] = true
+		var parts []string
+		for _, p := range []string{appliance, hostname, net} {
+			if p = strings.TrimSpace(p); p != "" {
+				parts = append(parts, p)
+			}
+		}
+		results = append(results, searchResult{
+			Type:     "build",
+			Icon:     "history",
+			Label:    id[:min(8, len(id))] + " · " + strings.Join(parts, " - "),
+			Sublabel: translate(lang, "search.type.build"),
+			URL:      "/jobs/" + id,
+		})
+		return len(results) >= 25
+	}
+	for _, o := range s.listOutputs() {
+		if addBuild(o.JobID, o.Appliance, o.Hostname, o.Network) {
+			writeJSON(w, results)
+			return
+		}
+	}
+	if s.deps.JobManager != nil {
+		for _, j := range s.deps.JobManager.List() {
+			if addBuild(j.ID, j.Appliance, j.Hostname, "") {
+				writeJSON(w, results)
+				return
+			}
+		}
+	}
+
+	// 3. Workspace ISOs
 	for _, name := range listDir(filepath.Join(s.deps.DataDir, "iso"), []string{".iso"}) {
 		if contains(name) {
 			results = append(results, searchResult{
@@ -64,7 +105,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 3. License files
+	// 4. License files
 	for _, name := range listDir(filepath.Join(s.deps.DataDir, "license"), []string{".lic"}) {
 		if contains(name) {
 			results = append(results, searchResult{
