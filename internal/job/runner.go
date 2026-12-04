@@ -1,8 +1,9 @@
 package job
 
 import (
-	"bufio"
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -10,8 +11,17 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
+
+// maxLineBytes is the longest output line forwarded as-is; longer lines are
+// cut and marked, and reading continues (a long line never stalls pwsh).
+const maxLineBytes = 1 << 20
+
+// waitDelay bounds how long Wait keeps reading output after pwsh exits (a
+// grandchild holding stdout open can no longer hang the job).
+const waitDelay = 10 * time.Second
 
 // Runner executes one invocation of autodeploy.ps1.
 type Runner struct {
@@ -21,17 +31,16 @@ type Runner struct {
 	PSExe string
 	// ExtraPath is prepended to PATH so bundled tools are found first.
 	ExtraPath  string
-	IsoDir     string // /data/iso — where source ISOs live
-	OutputDir  string // /data/output  (job subfolder created here)
-	LicenseDir string // /data/license
-	ConfDir    string // /data/conf
+	IsoDir     string // data/iso — where source ISOs live
+	OutputDir  string // data/output  (job subfolder created here)
+	LicenseDir string // data/license
 	JobID      string // per-job output subfolder: OutputDir/JobID/
 	// SourceISO is the absolute path to the source ISO as stored in the PS1
 	// config. The PS1 performs the Copy-Item itself using this path, so the
 	// runner never needs to stage the ISO. (Manager.Submit ensures this is
 	// always absolute before writing the config JSON.)
 	SourceISO string
-	WorkDir   string // base dir for per-job staging dirs, e.g. /data/work
+	WorkDir   string // base dir for per-job staging dirs, e.g. data/work
 
 	// OverrideScript, if non-empty and the file exists, is used instead of
 	// AutodeployDir/PSScript. Populated from /data/autodeploy/autodeploy.ps1
@@ -43,6 +52,14 @@ type Runner struct {
 
 	// OnLine receives each captured stdout/stderr line, scrubbed.
 	OnLine func(string)
+
+	// Command, when set, overrides PSExe (used by tests).
+	Command string
+	// ExtraEnv is appended to the child environment.
+	ExtraEnv []string
+	// Secrets are exact values masked in every output line (in addition to
+	// the key=value regexes). Empty strings are ignored.
+	Secrets []string
 }
 
 // Run launches pwsh and blocks until completion. Returns the process exit
@@ -74,7 +91,7 @@ func (r *Runner) Run(ctx context.Context) (int, error) {
 	// (bare filename from OutputISO) into cwd — i.e. stageDir — where
 	// collectOutputs will pick it up.
 	stageDir := filepath.Join(r.WorkDir, r.JobID)
-	if err := os.MkdirAll(stageDir, 0o755); err != nil {
+	if err := os.MkdirAll(stageDir, 0o700); err != nil {
 		return -1, fmt.Errorf("create staging dir: %w", err)
 	}
 	defer os.RemoveAll(stageDir)
@@ -82,13 +99,12 @@ func (r *Runner) Run(ctx context.Context) (int, error) {
 	// We do NOT copy or symlink the source ISO: the PS1 config already contains
 	// the absolute path to the ISO and the PS1 copies it itself (Copy-Item).
 
-	// Make companion directories (license, conf) reachable from stageDir under
+	// Make companion directories (license) reachable from stageDir under
 	// their bare names, as the PS1 references them by name relative to cwd via
 	// Add-FolderToISO. We avoid os.Symlink (requires admin or Developer Mode on
 	// Windows) and use a directory junction instead, with a recursive-copy fallback.
 	for _, entry := range []struct{ Name, Source string }{
 		{"license", r.LicenseDir},
-		{"conf", r.ConfDir},
 	} {
 		if entry.Source == "" {
 			continue
@@ -117,8 +133,11 @@ func (r *Runner) Run(ctx context.Context) (int, error) {
 		filepath.Base(stagedConfig): true,
 	}
 
-	// Resolve pwsh binary — prefer bundled PSExe, fall back to system PATH.
-	psExe := r.PSExe
+	// Resolve pwsh binary — Command (tests), then the bundled PSExe, then PATH.
+	psExe := r.Command
+	if psExe == "" {
+		psExe = r.PSExe
+	}
 	if psExe == "" {
 		psExe = "pwsh"
 	}
@@ -139,7 +158,7 @@ func (r *Runner) Run(ctx context.Context) (int, error) {
 	setNoWindow(cmd)
 
 	// Build child environment: prepend augmented PATH and disable telemetry.
-	env := os.Environ()
+	env := childEnv(os.Environ())
 	if r.ExtraPath != "" {
 		// Replace existing PATH entry with the augmented one.
 		const pathKey = "PATH"
@@ -156,16 +175,18 @@ func (r *Runner) Run(ctx context.Context) (int, error) {
 		}
 	}
 	env = append(env, "POWERSHELL_TELEMETRY_OPTOUT=1")
-	cmd.Env = env
+	cmd.Env = append(env, r.ExtraEnv...)
 
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return -1, err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return -1, err
-	}
+	// Writers instead of pipes: exec copies output in its own goroutines and
+	// Wait returns at most WaitDelay after the process exits, even if a
+	// grandchild keeps the descriptors open. Lines are split, cut at 1 MiB,
+	// scrubbed and forwarded; the shared mutex serialises both streams.
+	var outMu sync.Mutex
+	stdoutW := newLineWriter(&outMu, r.emit)
+	stderrW := newLineWriter(&outMu, r.emit)
+	cmd.Stdout = stdoutW
+	cmd.Stderr = stderrW
+	cmd.WaitDelay = waitDelay
 
 	r.OnLine(fmt.Sprintf("[%s] $ %s %s", time.Now().Format(time.RFC3339), psExe, strings.Join(args, " ")))
 	r.OnLine(fmt.Sprintf("[%s] cwd: %s", time.Now().Format(time.RFC3339), stageDir))
@@ -174,16 +195,25 @@ func (r *Runner) Run(ctx context.Context) (int, error) {
 		return -1, err
 	}
 
-	go r.consume(stdout)
-	go r.consume(stderr)
-
-	err = cmd.Wait()
+	err := cmd.Wait()
+	stdoutW.Flush()
+	stderrW.Flush()
 	exit := 0
 	if err != nil {
-		if ee, ok := err.(*exec.ExitError); ok {
+		var ee *exec.ExitError
+		switch {
+		case errors.Is(err, exec.ErrWaitDelay):
+			// The process exited but something kept its output open: its own
+			// exit code decides the result.
+			if cmd.ProcessState != nil {
+				exit = cmd.ProcessState.ExitCode()
+			}
+			r.OnLine(fmt.Sprintf("[warn] output still open after exit; closed after %s", waitDelay))
+			err = nil
+		case errors.As(err, &ee):
 			exit = ee.ExitCode()
 			err = nil // exit code reported separately
-		} else {
+		default:
 			exit = -1
 		}
 	}
@@ -203,7 +233,7 @@ func (r *Runner) Run(ctx context.Context) (int, error) {
 // a job output. defer os.RemoveAll(stageDir) in the caller handles cleanup.
 func (r *Runner) collectOutputs(stageDir string, skip map[string]bool) {
 	jobOut := filepath.Join(r.OutputDir, r.JobID)
-	if err := os.MkdirAll(jobOut, 0o755); err != nil {
+	if err := os.MkdirAll(jobOut, 0o700); err != nil {
 		r.OnLine(fmt.Sprintf("[output-error] mkdir %s: %v", jobOut, err))
 		return
 	}
@@ -233,20 +263,94 @@ func (r *Runner) collectOutputs(stageDir string, skip map[string]bool) {
 				r.OnLine(fmt.Sprintf("[output] %s", name))
 			} else {
 				r.OnLine(fmt.Sprintf("[output-error] %s: %v", name, cpErr))
+				continue
 			}
 		} else {
 			r.OnLine(fmt.Sprintf("[output] %s", name))
 		}
+		// The rename keeps whatever mode pwsh gave the file; outputs may
+		// embed credentials (kickstart, ISO), so restrict them.
+		_ = os.Chmod(dst, 0o600)
 	}
 }
 
-// consume reads a pipe line by line, scrubs secrets, forwards to OnLine.
-func (r *Runner) consume(p io.Reader) {
-	scanner := bufio.NewScanner(p)
-	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
-	for scanner.Scan() {
-		r.OnLine(scrub(scanner.Text()))
+// emit scrubs one line and forwards it to OnLine.
+func (r *Runner) emit(line string) { r.OnLine(r.scrub(line)) }
+
+// lineWriter splits written bytes into lines, cuts lines longer than
+// maxLineBytes (marking them) and keeps draining, then calls out per line.
+type lineWriter struct {
+	mu        *sync.Mutex
+	out       func(string)
+	buf       []byte
+	truncated bool // current line already cut; drop until the next newline
+}
+
+func newLineWriter(mu *sync.Mutex, out func(string)) *lineWriter {
+	return &lineWriter{mu: mu, out: out}
+}
+
+func (w *lineWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n := len(p)
+	for len(p) > 0 {
+		i := bytes.IndexByte(p, '\n')
+		var chunk []byte
+		if i < 0 {
+			chunk, p = p, nil
+		} else {
+			chunk, p = p[:i], p[i+1:]
+		}
+		if !w.truncated {
+			room := maxLineBytes - len(w.buf)
+			if len(chunk) > room {
+				w.buf = append(w.buf, chunk[:room]...)
+				w.out(strings.TrimRight(string(w.buf), "\r") + " [line truncated]")
+				w.buf = w.buf[:0]
+				w.truncated = true
+			} else {
+				w.buf = append(w.buf, chunk...)
+			}
+		}
+		if i >= 0 { // end of line
+			if !w.truncated {
+				w.out(strings.TrimRight(string(w.buf), "\r"))
+			}
+			w.buf = w.buf[:0]
+			w.truncated = false
+		}
 	}
+	return n, nil
+}
+
+// Flush emits the last partial line, if any.
+func (w *lineWriter) Flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.buf) > 0 && !w.truncated {
+		w.out(strings.TrimRight(string(w.buf), "\r"))
+	}
+	w.buf = w.buf[:0]
+	w.truncated = false
+}
+
+// childEnv drops the admin credentials of autodeploy-web itself: the PS1
+// never needs them.
+func childEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		k := kv
+		if i := strings.IndexByte(kv, '='); i >= 0 {
+			k = kv[:i]
+		}
+		switch strings.ToUpper(k) {
+		case "ADMIN_PASSWORD", "ADMIN_PASSWORD_HASH":
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
 }
 
 // linkOrCopyDir makes src reachable at dst without using os.Symlink.
@@ -314,10 +418,10 @@ func copyFile(src, dst string) error {
 		return err
 	}
 	defer in.Close()
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return err
 	}
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
@@ -327,14 +431,28 @@ func copyFile(src, dst string) error {
 }
 
 // scrub masks anything that looks like a Veeam password or MFA secret.
+// The key may be followed by a closing quote (JSON: "Key": "value") before
+// the separator; "Password" also matches compound keys such as
+// VeeamSoPassword.
 var (
-	rePwd    = regexp.MustCompile(`(?i)(password\s*[:=]\s*)("?[^"\s,;]+)`)
-	reMfa    = regexp.MustCompile(`(?i)(mfasecretkey\s*[:=]\s*)("?[A-Z2-7]{16,32})`)
-	reToken  = regexp.MustCompile(`(?i)(recoverytoken\s*[:=]\s*)("?[0-9a-f-]{36})`)
-	reVCSPpw = regexp.MustCompile(`(?i)(VCSPPassword\s*[:=]\s*)("?[^"\s,;]+)`)
+	rePwd    = regexp.MustCompile(`(?i)(password[a-z]*"?\s*[:=]\s*)("?[^"\s,;]+)`)
+	reMfa    = regexp.MustCompile(`(?i)(mfasecretkey"?\s*[:=]\s*)("?[A-Z2-7]{16,32})`)
+	reToken  = regexp.MustCompile(`(?i)(recoverytoken"?\s*[:=]\s*)("?[0-9a-f-]{36})`)
+	reVCSPpw = regexp.MustCompile(`(?i)(VCSPPassword"?\s*[:=]\s*)("?[^"\s,;]+)`)
 )
 
-func scrub(s string) string {
+// scrub first replaces the exact secret values of this job, then applies
+// the key=value regexes as a second layer.
+func (r *Runner) scrub(s string) string {
+	for _, v := range r.Secrets {
+		if v != "" {
+			s = strings.ReplaceAll(s, v, "***")
+		}
+	}
+	return scrubPatterns(s)
+}
+
+func scrubPatterns(s string) string {
 	s = rePwd.ReplaceAllString(s, `${1}***`)
 	s = reMfa.ReplaceAllString(s, `${1}***`)
 	s = reToken.ReplaceAllString(s, `${1}***`)
