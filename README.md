@@ -1,16 +1,19 @@
 # autodeploy-desktop
 
-> Portable Windows desktop application for customising Veeam Software Appliance ISOs — no Docker, no WSL, no installation required.
+> Portable Windows desktop application for building Veeam Software Appliance install media (configuration disks and patched ISOs) — no Docker, no WSL, no installation required.
 
 [![CI](https://github.com/BaptisteTellier/autodeploy-desktop/actions/workflows/ci.yml/badge.svg)](https://github.com/BaptisteTellier/autodeploy-desktop/actions/workflows/ci.yml)
-[![Veeam](https://img.shields.io/badge/Veeam-v13.1-00B336.svg)](https://www.veeam.com/)
+[![Veeam](https://img.shields.io/badge/Veeam-v13.2-00B336.svg)](https://www.veeam.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 ---
 
 ## What it does
 
-`autodeploy-desktop` packages [`autodeploy.ps1`](https://github.com/BaptisteTellier/autodeploy) (**v2.9**) in a **single portable folder** for Windows. Extract the zip, double-click the exe, point to your Veeam source ISO, follow the wizard, and get a customised ISO in `data\output\`.
+`autodeploy-desktop` packages [`autodeploy.ps1`](https://github.com/BaptisteTellier/autodeploy) (**v2.10**) in a **single portable folder** for Windows. Extract the zip, double-click the exe, follow the wizard, and get your install media in `data\output\`:
+
+- **Configuration disk** (recommended, Veeam 13.2.0.193 or later) — a small `<hostname>_seed.iso` (cloud-init `cidata` volume). Attach it as a second CD next to the **original, unmodified** Veeam ISO: the installer finds it at boot and runs unattended. No source ISO is needed to build it.
+- **Patched ISO** (legacy) — the original ISO rebuilt with the kickstart and GRUB entries baked in, for older builds: see [legacy/README.md](legacy/README.md).
 
 Everything needed to run is included in the zip:
 
@@ -19,15 +22,27 @@ Everything needed to run is included in the zip:
 - **runtime/** — MSYS2 portable minimal subtree: `xorriso.exe`, `rsync.exe`, `bash.exe`, `msys-2.0.dll`, and all transitive DLLs.
 - **bin/wsl.exe** — Go shim that intercepts `wsl xorriso …` calls from the PS1 and forwards them to the bundled runtime.
 - **autodeploy/autodeploy.ps1** — pinned copy of the PowerShell script baked into the bundle.
-- **data/** — created on first launch: `iso/`, `output/`, `license/`, `conf/`, `configs/`, `work/`, plus `jobs.db` (job history) and `settings.json`.
+- **data/** — created on first launch: `iso/`, `output/`, `license/`, `configs/`, `work/`, plus `jobs.db` (job history) and `settings.json`.
 
 ---
 
 ## What's New
 
-**Custom `/etc/hosts` entries** — ships with [autodeploy v2.9](https://github.com/BaptisteTellier/autodeploy). In the **Guided wizard** or the **New ISO job** form, the network section now has an *Extra /etc/hosts entries* box: one `<ip> <name> [alias...]` line per entry, comment lines (`# ...`) allowed. They are **appended** to the appliance's `/etc/hosts`, so the stock `localhost` / `::1` lines survive. Leave it empty and the file is untouched.
+**Configuration disk (cloud-init seed) builds** — ships with [autodeploy v2.10](https://github.com/BaptisteTellier/autodeploy). Veeam 13.2.0.193 and later read their unattended answers from a small `cidata` disk, so the original ISO no longer needs to be rebuilt:
 
-**Also in v2.9** — `CFGOnly` no longer rewrites your source ISO. The extraction step used to open the image read-write and commit a new session on exit, appending ~2.5 MiB to the original on every config-only run.
+- The wizard and the expert form first ask for your **Veeam version** and pick the method: configuration disk for 13.2.0.193+, patched ISO for older builds.
+- The configuration disk carries hostname, network (DHCP or static, matched to the adapter by **MAC address** or **interface name**), DNS, NTP, the Veeam admin / Security Officer accounts with MFA, extra **users and API keys**, and the licence.
+- Passwords are written to the disk as **SHA-512 crypt hashes**. The output page warns that the job config next to it still holds them in clear text.
+- Four ready-made **examples** (VSA DHCP, VSA static, VIA, VIA hardened repository) in **Library → Templates**.
+- A banner warns when the `autodeploy.ps1` in use is older than v2.10: configuration-disk builds are then refused, patched-ISO builds are not affected.
+
+**UI refresh** (shared with [autodeploy-web](https://github.com/BaptisteTellier/autodeploy-web)) — first-run checklist on the dashboard, **Builds** history page, search by build id or hostname, in-app dialogs instead of browser pop-ups, help bubbles, tab title and favicon showing the build result, log tools.
+
+**Hardening** — strict security headers, cross-origin request protection, rejection of ambiguous encoded paths, job outputs and configs written owner-only, and every secret of a build masked in its live log.
+
+**Removed** — the configuration restore option (`RestoreConfig`) and the `data\conf\` folder, following their removal from autodeploy.ps1.
+
+## What's New older are moved to [archive folder](archive/Whatsnew.md)
 
 ---
 
@@ -43,9 +58,10 @@ Everything needed to run is included in the zip:
 1. Download `autodeploy-desktop-<version>-win-x64.zip` from the [Releases](../../releases) page.
 2. Extract to any folder (e.g. `C:\Tools\autodeploy-desktop\`).
 3. Double-click **autodeploy-desktop.exe**.
-4. The wizard opens. On step 1, click **Browse…** to point to your Veeam source ISO (15–20 GB — it is read in-place, not copied).
-5. Fill in the configuration steps, click **Generate ISO**.
-6. Watch the live build log. When the job completes, click **Open output folder** to find your customised ISO.
+4. The wizard opens. Pick your Veeam version: **13.2.0.193 or later** builds a configuration disk; an older build needs the patched ISO, and on that path you click **Browse…** to point to your Veeam source ISO (15–20 GB — it is read in-place, not copied).
+5. Fill in the configuration steps and start the build.
+6. Watch the live build log. When the job completes, click **Open output folder**.
+7. Configuration disk: create the appliance VM with the original Veeam ISO **and** the `<hostname>_seed.iso` as two CD drives, then boot it. On Proxmox (UEFI/OVMF), also put the seed CD drive in the **boot order**: otherwise the firmware hides it from the installer and GRUB stops at its menu.
 
 ### SmartScreen note
 
@@ -82,9 +98,8 @@ autodeploy-desktop/
 │  └─ .pinned-version          # tag/branch the PS1 was fetched from
 └─ data/                       # created on first launch
    ├─ iso/                     # optional: drop source ISOs here instead of browsing
-   ├─ output/                  # customised ISOs and .cfg files land here
+   ├─ output/                  # configuration disks, customised ISOs and .cfg files
    ├─ license/                 # optional: Veeam .lic files (for LicenseVBRTune)
-   ├─ conf/                    # optional: restore config files (unattended.xml, .bco, …)
    ├─ configs/                 # saved JSON presets (survive app restarts)
    ├─ work/                    # temporary staging (auto-purged on launch)
    ├─ jobs.db                  # SQLite job history
@@ -99,9 +114,8 @@ autodeploy-desktop/
 | Folder | Purpose |
 |---|---|
 | `data\iso\` | Optional: drop Veeam source ISOs here for the wizard's file picker. Large ISOs (15–20 GB) are read in-place; they are never copied. |
-| `data\output\` | Each build job creates a subfolder with the customised ISO and `.cfg` files. |
+| `data\output\` | Each build job creates a subfolder with its media: the `<hostname>_seed.iso` configuration disk, or the customised ISO and its `.cfg` files. |
 | `data\license\` | Veeam `.lic` files — needed when *LicenseVBRTune* is enabled. |
-| `data\conf\` | Restore config files: `unattended.xml`, `veeam_addsoconfpw.sh`, `conftoresto.bco`. |
 | `data\configs\` | Named JSON presets saved from the UI. Drop PS1-compatible `.json` files here directly — they appear in the **Load preset** dropdown. |
 
 ---
@@ -173,7 +187,7 @@ make tidy
 |---|---|
 | PowerShell 7.4.x | `$PWSH_VERSION` in `scripts\fetch-runtime.ps1` (currently **7.4.10**) |
 | MSYS2 packages | Latest from pacman at fetch time; pin by hardcoding `.pkg.tar.zst` URLs for reproducibility |
-| autodeploy.ps1 | `-AutodeployVersion` parameter of `build-bundle.ps1` (default: `main` — currently **v2.9**) |
+| autodeploy.ps1 | `-AutodeployVersion` parameter of `build-bundle.ps1` (default: `v2.10`, the first version with the configuration-disk method) |
 
 ---
 
@@ -190,7 +204,7 @@ GitHub Actions workflows:
 
 ## Acknowledgements
 
-All ISO customisation logic (kickstart, GRUB, MFA, VCSP, license) is implemented by **[BaptisteTellier/autodeploy](https://github.com/BaptisteTellier/autodeploy)**. This project is the Windows desktop packaging.
+All media logic (configuration disk, kickstart, GRUB, MFA, VCSP, license) is implemented by **[BaptisteTellier/autodeploy](https://github.com/BaptisteTellier/autodeploy)**. This project is the Windows desktop packaging.
 
 ## License
 

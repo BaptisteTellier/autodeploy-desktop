@@ -14,7 +14,8 @@ appears in the **Load preset** dropdown.
 ## What is unchanged
 
 - The set of JSON keys is **identical** — the app consumes the same schema as
-  the upstream PS1, currently **v2.9** (including `HostsEntries`, `ExternalManagersInstallation*`,
+  the upstream PS1, pinned at **v2.10** (including the configuration-disk keys
+  `LegacyISOPatch`, `SeedISO`, `MacAddress`, `InterfaceName`, `Users`, plus `HostsEntries`, `ExternalManagersInstallation*`,
   `HighAvailability*`, `NodeExporterTLSEnabled` and `VIASingleDisk`, and the
   `VSA` / `VIA` / `VIAiscsi` / `VIAHR` appliance types).
 - The output ISO is what you would get running the PS1 locally with the same

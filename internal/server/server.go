@@ -21,8 +21,8 @@ type Deps struct {
 	JobManager    *job.Manager
 
 	// Auth (single-admin session auth). AuthDisabled turns it off entirely
-	// (e.g. bound to localhost or behind an authenticating proxy). The password
-	// may be pre-provisioned headlessly via AdminPasswordHash (bcrypt) or, less
+	// (desktop default: bound to 127.0.0.1). The password may be
+	// pre-provisioned headlessly via AdminPasswordHash (bcrypt) or, less
 	// securely, AdminPassword (plaintext, hashed at startup).
 	AuthDisabled      bool
 	AdminPasswordHash string
@@ -36,7 +36,8 @@ type Server struct {
 	deps      Deps
 	templates map[string]map[string]*template.Template // lang → page-name → template
 	static    fs.FS
-	auth      *authManager // single-admin session auth (nil-safe when disabled)
+	auth      *authManager  // single-admin session auth (nil-safe when disabled)
+	seedCache seedGateCache // start-up and key-list check of the script in use (D14)
 }
 
 func New(d Deps) *Server {
@@ -47,9 +48,10 @@ func New(d Deps) *Server {
 	s := &Server{
 		deps:      d,
 		templates: parseTemplates(),
-		static:    staticSub,
+		static:    noMarkdownNoDirFS{fsys: staticSub},
 		auth:      newAuthManager(d.DataDir, d.AuthDisabled, d.AdminPasswordHash, d.AdminPassword),
 	}
+	s.logSeedGate()
 	return s
 }
 
@@ -68,15 +70,20 @@ func (s *Server) Routes() http.Handler {
 
 	mux.HandleFunc("GET /search", s.handleSearch)
 
-	mux.HandleFunc("GET /", s.handleIndex)
+	// GET /{$} matches "/" only: unknown paths get 404, never the dashboard.
+	mux.HandleFunc("GET /{$}", s.handleIndex)
 	mux.HandleFunc("GET /new", s.handleNewJob)
 
 	mux.HandleFunc("POST /jobs", s.handleCreateJob)
 	mux.HandleFunc("GET /jobs", s.handleListJobs)
+	mux.HandleFunc("GET /builds", s.handleListBuilds)
+	mux.HandleFunc("GET /media", s.handleMedia)
+	mux.HandleFunc("GET /library/templates", s.handleTemplatesPage)
 	mux.HandleFunc("GET /jobs/{id}", s.handleJobDetail)
 	mux.HandleFunc("GET /jobs/{id}/stream", s.handleJobStream)
 	mux.HandleFunc("GET /jobs/{id}/download", s.handleJobDownload)
 	mux.HandleFunc("DELETE /jobs/{id}", s.handleDeleteJob)
+	mux.HandleFunc("POST /jobs/{id}/cancel", s.handleJobCancel)
 
 	mux.HandleFunc("GET /configs", s.handleListConfigs)
 	mux.HandleFunc("POST /configs", s.handleSaveConfig)
@@ -125,8 +132,10 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /login", s.handleLogin)
 	mux.HandleFunc("GET /setup", s.handleSetup)
 	mux.HandleFunc("POST /setup", s.handleSetup)
-	mux.HandleFunc("GET /logout", s.handleLogout)
 	mux.HandleFunc("POST /logout", s.handleLogout)
 
-	return logging(recover_(s.requireAuth(mux)))
+	// Order: log → recover → reject ambiguous encodings → security headers →
+	// cross-origin (CSRF) protection → session check → router.
+	return logging(recover_(pathGuard(securityHeaders(
+		http.NewCrossOriginProtection().Handler(s.requireAuth(mux))))))
 }
