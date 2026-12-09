@@ -2,7 +2,7 @@
 
 `autodeploy-desktop` is a portable Windows wrapper around the existing
 PowerShell tool [BaptisteTellier/autodeploy](https://github.com/BaptisteTellier/autodeploy)
-(pinned at **v2.10**). It does **not** re-implement any of the configuration
+(pinned at **v2.11**). It does **not** re-implement any of the configuration
 disk / kickstart / GRUB / xorriso logic — it renders a JSON config and runs the
 PS1 against it.
 

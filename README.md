@@ -10,7 +10,7 @@
 
 ## What it does
 
-`autodeploy-desktop` packages [`autodeploy.ps1`](https://github.com/BaptisteTellier/autodeploy) (**v2.10**) in a **single portable folder** for Windows. Extract the zip, double-click the exe, follow the wizard, and get your install media in `data\output\`:
+`autodeploy-desktop` packages [`autodeploy.ps1`](https://github.com/BaptisteTellier/autodeploy) (**v2.11**) in a **single portable folder** for Windows. Extract the zip, double-click the exe, follow the wizard, and get your install media in `data\output\`:
 
 - **Configuration disk** (recommended, Veeam 13.2.0.193 or later) — a small `<hostname>_seed.iso` (cloud-init `cidata` volume). Attach it as a second CD next to the **original, unmodified** Veeam ISO: the installer finds it at boot and runs unattended. No source ISO is needed to build it.
 - **Patched ISO** (legacy) — the original ISO rebuilt with the kickstart and GRUB entries baked in, for older builds: see [legacy/README.md](legacy/README.md).
@@ -28,13 +28,18 @@ Everything needed to run is included in the zip:
 
 ## What's New
 
+**Timezone and /etc/hosts entries in configuration-disk builds (experimental)** — ships with [autodeploy v2.11](https://github.com/BaptisteTellier/autodeploy). The wizard and the expert form now offer **Timezone** and **Extra /etc/hosts entries** for configuration-disk builds too, so one configuration works with both methods.
+
+- The configuration disk writes the timezone as the cloud-init `timezone` key and appends the hosts lines to `/etc/hosts` with cloud-init `write_files`, between autodeploy markers. Both are outside Veeam's documented cloud-init format. Leave them empty to keep the factory values: the disk is then unchanged.
+- Configuration-disk builds now need autodeploy.ps1 **2.11** or later (bundled); an older script shows the "too old" banner.
+
 **Configuration disk (cloud-init seed) builds** — ships with [autodeploy v2.10](https://github.com/BaptisteTellier/autodeploy). Veeam 13.2.0.193 and later read their unattended answers from a small `cidata` disk, so the original ISO no longer needs to be rebuilt:
 
 - The wizard and the expert form first ask for your **Veeam version** and pick the method: configuration disk for 13.2.0.193+, patched ISO for older builds.
 - The configuration disk carries hostname, network (DHCP or static, matched to the adapter by **MAC address** or **interface name**), DNS, NTP, the Veeam admin / Security Officer accounts with MFA, extra **users and API keys**, and the licence.
 - Passwords are written to the disk as **SHA-512 crypt hashes**. The output page warns that the job config next to it still holds them in clear text.
 - Four ready-made **examples** (VSA DHCP, VSA static, VIA, VIA hardened repository) in **Library → Templates**.
-- A banner warns when the `autodeploy.ps1` in use is older than v2.10: configuration-disk builds are then refused, patched-ISO builds are not affected.
+- A banner warns when the `autodeploy.ps1` in use is too old for the configuration disk: configuration-disk builds are then refused, patched-ISO builds are not affected.
 
 **UI refresh** (shared with [autodeploy-web](https://github.com/BaptisteTellier/autodeploy-web)) — first-run checklist on the dashboard, **Builds** history page, search by build id or hostname, in-app dialogs instead of browser pop-ups, help bubbles, tab title and favicon showing the build result, log tools.
 
@@ -187,7 +192,7 @@ make tidy
 |---|---|
 | PowerShell 7.4.x | `$PWSH_VERSION` in `scripts\fetch-runtime.ps1` (currently **7.4.10**) |
 | MSYS2 packages | Latest from pacman at fetch time; pin by hardcoding `.pkg.tar.zst` URLs for reproducibility |
-| autodeploy.ps1 | `-AutodeployVersion` parameter of `build-bundle.ps1` (default: `v2.10`, the first version with the configuration-disk method) |
+| autodeploy.ps1 | `-AutodeployVersion` parameter of `build-bundle.ps1` (default: `v2.11`, configuration-disk method with timezone and hosts entries) |
 
 ---
 

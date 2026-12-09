@@ -8,7 +8,7 @@ on:
       autodeploy_version:
         description: 'Tag/branch of BaptisteTellier/autodeploy to bake in'
         required: false
-        default: 'v2.10'
+        default: 'v2.11'
       version_override:
         description: 'Override version string (leave blank to use git tag)'
         required: false
@@ -62,7 +62,7 @@ jobs:
 
           # autodeploy.ps1 version
           $adVer = '${{ github.event.inputs.autodeploy_version }}'
-          if (-not $adVer) { $adVer = 'v2.10' }
+          if (-not $adVer) { $adVer = 'v2.11' }
 
           echo "app_version=$appVer"    >> $env:GITHUB_OUTPUT
           echo "ad_version=$adVer"      >> $env:GITHUB_OUTPUT
